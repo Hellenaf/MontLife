@@ -57,9 +57,10 @@ Todos os tokens de cor, superfícies, bordas e tipografia são centralizados via
 8. **Relatórios (`/relatorios`):** duas abas dedicadas:
    * **Produtividade, SLA & Entregas:** gráfico compacto de evolução (6 meses), extensões de prazo, **SLA** (calculada sobre demandas com prazo), **médias de tempo de resolução** (média geral, mediana, execução ativa, com vs. sem prazo, por prioridade `P1`–`P4` e por categoria), resumo executivo IA e impressão/exportação **A4 executiva**.
    * **Custos & Uso da IA (Gemini):** painel completo em **R$** espelhando as métricas do Google AI Studio — **orçamento máximo mensal configurável**, **projeção automática de gasto até o fim do mês**, **controle de saldo pré-pago com autonomia em dias**, filtro de período (`Hoje` a `90 dias`), tokens de entrada/saída, taxa de sucesso e erros da API (`404`/`429`), economia de cache, tabela de limites Nível 1 (`RPM`/`TPM`/`RPD`) por modelo, custo por recurso e fechamento mês a mês.
-9. **Configurações (`/configuracoes`):** organizadas em **3 seções amplas e consolidadas**:
+9. **Configurações (`/configuracoes`):** organizadas em **4 páginas internas limpas e amplas**:
    * **Perfil, Workspaces & Contas Google:** Perfil Mestre, resumo do workspace, troca de contexto (`Todos` / `Trabalho` / `Pessoal`) e gerenciamento de contas Google com indicação clara da **Conta Mestra**.
-   * **Aparência, Layout, IA & Alertas:** acesso completo ao **Monitor de Uso, Custos em R$ e Previsão Mensal da IA** (`/api/ai/usage` com persistência no Cloud Firestore), preferências de IA, tema claro/escuro, densidade, proporções `SplitView` e notificações Web Push.
+   * **Aparência, Layout, IA & Alertas:** tema claro/escuro, densidade, proporções `SplitView`, preferências do Chat Gemini e notificações Web Push.
+   * **Uso, Custos & Previsão IA (`/configuracoes?tab=ia-custos`):** página dedicada ao monitor completo de tokens, gastos em R\$, projeção mensal, saldo pré-pago, histórico de recargas e limites Nível 1 da API Gemini.
    * **Integrações, Sincronização & Dados:** integrações ativas (incluindo sincronização inteligente do Google Calendar), status online/offline, sincronização manual, exportação de backup completo em JSON e limpeza de cache local.
 
 ---

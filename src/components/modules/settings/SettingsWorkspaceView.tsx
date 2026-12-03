@@ -37,7 +37,7 @@ import { format, parseISO } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import type { AiUsageStats } from "@/services/aiUsageService";
 
-type SettingsSection = "conta" | "preferencias" | "dados";
+type SettingsSection = "conta" | "preferencias" | "ia-custos" | "dados";
 
 const SECTIONS: {
   id: SettingsSection;
@@ -54,8 +54,14 @@ const SECTIONS: {
   {
     id: "preferencias",
     label: "Aparência, Layout, IA & Alertas",
-    desc: "Tema, SplitView, tokens IA e notificações",
+    desc: "Tema, SplitView, estilo IA e notificações",
     icon: Palette,
+  },
+  {
+    id: "ia-custos",
+    label: "Uso, Custos & Previsão IA",
+    desc: "Tokens Gemini, R$, saldo e limites",
+    icon: Cpu,
   },
   {
     id: "dados",
@@ -68,11 +74,18 @@ const SECTIONS: {
 function resolveTabParam(raw?: string | null): SettingsSection {
   const key = (raw || "").toLowerCase().trim();
   if (
+    key === "ia-custos" ||
+    key === "tokens" ||
+    key === "custos" ||
+    key === "uso-ia"
+  ) {
+    return "ia-custos";
+  }
+  if (
     key === "aparencia" ||
     key === "layout" ||
     key === "ia" ||
     key === "notificacoes" ||
-    key === "tokens" ||
     key === "preferencias"
   ) {
     return "preferencias";
@@ -304,8 +317,12 @@ export function SettingsWorkspaceView() {
         {/* Compact AI Cost & Forecast Quick Summary Card in Sidebar */}
         <button
           type="button"
-          onClick={() => setActiveTab("preferencias")}
-          className="hidden lg:block w-full p-3.5 rounded-[12px] bg-surface border border-line hover:border-brand text-left space-y-2 transition-colors cursor-pointer"
+          onClick={() => setActiveTab("ia-custos")}
+          className={`hidden lg:block w-full p-3.5 rounded-[12px] border text-left space-y-2 transition-colors cursor-pointer ${
+            activeTab === "ia-custos"
+              ? "bg-lavender-soft border-brand"
+              : "bg-surface border-line hover:border-brand"
+          }`}
         >
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-ink">
@@ -609,7 +626,7 @@ export function SettingsWorkspaceView() {
           )}
 
           {/* ================================================================ */}
-          {/* ABA 2: APARÊNCIA, LAYOUT, IA (COM CONSUMO DE TOKENS) & ALERTAS   */}
+          {/* ABA 2: APARÊNCIA, LAYOUT, IA & NOTIFICAÇÕES                      */}
           {/* ================================================================ */}
           {activeTab === "preferencias" && (
             <div className="space-y-8">
@@ -618,24 +635,12 @@ export function SettingsWorkspaceView() {
                   Aparência, Layout, Inteligência Artificial & Notificações
                 </h1>
                 <p className="text-xs text-ink-muted mt-0.5">
-                  Personalize o visual, acompanhe seu consumo real de tokens da IA sem precisar abrir o Google Cloud e ajuste seus alertas.
+                  Personalize o tema visual, proporções dos painéis, comportamento do Chat Gemini e alertas de lembrete.
                 </p>
               </div>
 
-              {/* 2A. PAINEL COMPLETO DE USO, CUSTOS EM R$, PREVISÃO MENSAL E SALDO PRÉ-PAGO */}
-              <AiUsageAnalyticsPanel
-                onUsageLoaded={(u) => setAiUsage(u)}
-                onNotify={(message, variant = "success") =>
-                  setUndoToast({
-                    id: `ai-cfg-${Date.now()}`,
-                    message,
-                    variant,
-                  })
-                }
-              />
-
-              {/* 2B. Aparência & Conforto Visual */}
-              <section className="space-y-4 pt-2 border-t border-line">
+              {/* 2A. Aparência & Conforto Visual */}
+              <section className="space-y-4">
                 <div className="flex items-center gap-2">
                   <Palette className="w-4 h-4 text-brand" />
                   <div>
@@ -921,12 +926,22 @@ export function SettingsWorkspaceView() {
                       </div>
                     </div>
 
-                    <Link
-                      href="/assistente-ia"
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand hover:underline pt-2"
-                    >
-                      Abrir Chat Assistente IA <ExternalLink className="w-3 h-3" />
-                    </Link>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
+                      <Link
+                        href="/assistente-ia"
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand hover:underline"
+                      >
+                        Abrir Chat Assistente IA <ExternalLink className="w-3 h-3" />
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("ia-custos")}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink hover:text-brand cursor-pointer"
+                      >
+                        <Cpu className="w-3.5 h-3.5 text-brand" />
+                        <span>Ver Uso & Custos da IA →</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               </section>
@@ -993,6 +1008,33 @@ export function SettingsWorkspaceView() {
                   </div>
                 </div>
               </section>
+            </div>
+          )}
+
+          {/* ================================================================ */}
+          {/* ABA 3 (PÁGINA DEDICADA): USO, CUSTOS & PREVISÃO MENSAL DA IA     */}
+          {/* ================================================================ */}
+          {activeTab === "ia-custos" && (
+            <div className="space-y-6">
+              <div>
+                <h1 className="text-xl font-bold text-ink">
+                  Uso, Custos & Previsão Mensal da IA (API Gemini)
+                </h1>
+                <p className="text-xs text-ink-muted mt-0.5">
+                  Acompanhe consumo de tokens, gastos em R$, projeção até o fim do mês, saldo pré-pago, histórico de recargas e limites por modelo.
+                </p>
+              </div>
+
+              <AiUsageAnalyticsPanel
+                onUsageLoaded={(u) => setAiUsage(u)}
+                onNotify={(message, variant = "success") =>
+                  setUndoToast({
+                    id: `ai-cfg-${Date.now()}`,
+                    message,
+                    variant,
+                  })
+                }
+              />
             </div>
           )}
 
