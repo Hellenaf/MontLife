@@ -96,6 +96,7 @@ export function NewTaskModal({
   const [accountType, setAccountType] = useState<AccountType>("work");
   const [category, setCategory] = useState<TaskCategory>("Suporte TI");
   const [priority, setPriority] = useState<Priority>("P3");
+  const [hasDeadline, setHasDeadline] = useState<boolean>(false);
   const [dueDate, setDueDate] = useState<string>("");
   const [endDate, setEndDate] = useState<string>("");
   const [reminderEnabled, setReminderEnabled] = useState<boolean>(false);
@@ -255,37 +256,55 @@ export function NewTaskModal({
       if (!initialDraft) {
         setItemType(initialType);
       }
-      const baseStartDate = initialDate
-        ? (() => {
-            const d = new Date(initialDate);
-            d.setHours(9, 0, 0, 0);
-            return d;
-          })()
-        : new Date(calculateSlaDueDate(initialDraft?.priority || "P3"));
-      if (!initialDraft?.extracted_due_date_iso) {
-        try {
-          setDueDate(format(baseStartDate, "yyyy-MM-dd'T'HH:mm"));
-        } catch {
-          setDueDate(baseStartDate.toISOString().substring(0, 16));
+      const effectiveType = initialDraft?.item_type || initialType;
+      const shouldEnableDeadline = Boolean(
+        initialDate ||
+          initialDraft?.extracted_due_date_iso ||
+          effectiveType === "activity" ||
+          effectiveType === "reminder"
+      );
+      setHasDeadline(shouldEnableDeadline);
+
+      if (shouldEnableDeadline) {
+        const baseStartDate = initialDate
+          ? (() => {
+              const d = new Date(initialDate);
+              d.setHours(9, 0, 0, 0);
+              return d;
+            })()
+          : new Date(calculateSlaDueDate(initialDraft?.priority || "P3"));
+        if (!initialDraft?.extracted_due_date_iso) {
+          try {
+            setDueDate(format(baseStartDate, "yyyy-MM-dd'T'HH:mm"));
+          } catch {
+            setDueDate(baseStartDate.toISOString().substring(0, 16));
+          }
         }
-      }
-      if (!initialDraft?.extracted_end_date_iso) {
-        if ((initialDraft?.item_type || initialType) === "activity") {
-          const defaultEnd = new Date(baseStartDate.getTime() + 60 * 60_000);
-          setEndDate(format(defaultEnd, "yyyy-MM-dd'T'HH:mm"));
-          setReminderEnabled(true);
-          setReminderMinutesBefore(30);
-        } else {
-          setEndDate("");
-          setReminderEnabled(false);
-          setReminderMinutesBefore(30);
+        if (!initialDraft?.extracted_end_date_iso) {
+          if (effectiveType === "activity") {
+            const defaultEnd = new Date(baseStartDate.getTime() + 60 * 60_000);
+            setEndDate(format(defaultEnd, "yyyy-MM-dd'T'HH:mm"));
+            setReminderEnabled(true);
+            setReminderMinutesBefore(30);
+          } else {
+            setEndDate("");
+            setReminderEnabled(false);
+            setReminderMinutesBefore(30);
+          }
         }
+      } else {
+        setDueDate("");
+        setEndDate("");
+        setReminderEnabled(false);
+        setReminderMinutesBefore(30);
       }
     } else {
       setTitle("");
       setDescription("");
       setAiSuggestions(null);
       setTagsInput("");
+      setHasDeadline(false);
+      setDueDate("");
       setEndDate("");
       setReminderEnabled(false);
       setReminderMinutesBefore(30);
@@ -416,10 +435,15 @@ export function NewTaskModal({
               .map((t) => t.trim().replace(/^#/, ""))
               .filter(Boolean)
           : triage.search_tags || [];
-      const targetDueIso =
-        respect && touched.dueDate && dueDate
-          ? new Date(dueDate).toISOString()
-          : triage.extracted_due_date_iso || data.calculated_due_date || calculateSlaDueDate(finalPriority);
+      // Only apply an AI-extracted deadline if the user actually mentioned a date/time,
+      // or preserve whatever the user explicitly enabled. Never force SLA onto a no-deadline task.
+      const targetDueIso: string | null =
+        respect && touched.dueDate
+          ? hasDeadline && dueDate
+            ? new Date(dueDate).toISOString()
+            : null
+          : triage.extracted_due_date_iso ||
+            (hasDeadline && dueDate ? new Date(dueDate).toISOString() : null);
 
       if (finalTitle) setTitle(finalTitle);
       if (finalDescription) setDescription(finalDescription);
@@ -437,6 +461,7 @@ export function NewTaskModal({
         setTagsInput(triage.search_tags.join(", "));
       }
       if ((!respect || !touched.dueDate) && targetDueIso) {
+        setHasDeadline(true);
         setDueDate(formatDateForInput(targetDueIso));
       }
 
@@ -527,17 +552,18 @@ export function NewTaskModal({
             .filter(Boolean)
         : aiSuggestions?.search_tags || [];
 
-      let finalDueDateIso =
-        dueDate && !isNaN(new Date(dueDate).getTime())
+      let finalHasDeadline = hasDeadline;
+      let finalDueDateIso: string =
+        hasDeadline && dueDate && !isNaN(new Date(dueDate).getTime())
           ? new Date(dueDate).toISOString()
-          : calculateSlaDueDate(effectivePriority);
+          : "";
 
       let finalEndDateIso: string | null =
-        endDate && !isNaN(new Date(endDate).getTime())
+        hasDeadline && endDate && !isNaN(new Date(endDate).getTime())
           ? new Date(endDate).toISOString()
           : null;
 
-      let finalReminderEnabled = reminderEnabled;
+      let finalReminderEnabled = hasDeadline ? reminderEnabled : false;
 
       let serverSimilarMatches: SimilarTaskMatch[] = [];
 
@@ -554,12 +580,13 @@ export function NewTaskModal({
           effectiveSteps = aiRes.finalSteps;
           effectiveTags = aiRes.finalTags;
           if (aiRes.targetDueIso && !isNaN(new Date(aiRes.targetDueIso).getTime())) {
+            finalHasDeadline = true;
             finalDueDateIso = aiRes.targetDueIso;
           }
           if (aiRes.targetEndIso && !isNaN(new Date(aiRes.targetEndIso).getTime())) {
             finalEndDateIso = aiRes.targetEndIso;
           }
-          finalReminderEnabled = aiRes.nextReminderEnabled;
+          finalReminderEnabled = finalHasDeadline ? aiRes.nextReminderEnabled : false;
           serverSimilarMatches = aiRes.similarTasksFromServer || [];
           setHasAiEnhancedDraft(aiRes.source !== "fallback");
         }
@@ -595,15 +622,21 @@ export function NewTaskModal({
         item_type: effectiveItemType,
         category: effectiveCategory,
         priority: effectivePriority,
-        due_date: finalDueDateIso,
-        scheduled_start: finalDueDateIso,
+        has_due_date: finalHasDeadline && Boolean(finalDueDateIso),
+        due_date: finalHasDeadline ? finalDueDateIso : "",
+        scheduled_start: finalHasDeadline && finalDueDateIso ? finalDueDateIso : null,
         scheduled_end:
+          finalHasDeadline &&
+          finalDueDateIso &&
           finalEndDateIso &&
           new Date(finalEndDateIso).getTime() > new Date(finalDueDateIso).getTime()
             ? finalEndDateIso
             : null,
-        reminder_enabled: finalReminderEnabled,
-        reminder_minutes_before: finalReminderEnabled ? reminderMinutesBefore : null,
+        reminder_enabled: finalHasDeadline && Boolean(finalDueDateIso) ? finalReminderEnabled : false,
+        reminder_minutes_before:
+          finalHasDeadline && Boolean(finalDueDateIso) && finalReminderEnabled
+            ? reminderMinutesBefore
+            : null,
         meet_link: meetLink,
         tags: effectiveTags,
         attachments,
@@ -1211,34 +1244,136 @@ export function NewTaskModal({
             </div>
           </div>
 
-          {/* Agendamento (Início, Término & Lembrete) */}
-          <ScheduleReminderFields
-            startValue={dueDate}
-            endValue={endDate}
-            reminderEnabled={reminderEnabled}
-            reminderMinutesBefore={reminderMinutesBefore}
-            itemType={itemType}
-            valueFormat="local"
-            meetLink={meetLink}
-            onChangeMeetLink={setMeetLink}
-            tasks={existingTasks}
-            onChangeStart={(val) => {
-              touchedFieldsRef.current.dueDate = true;
-              setDueDate(val);
-            }}
-            onChangeEnd={(val) => {
-              touchedFieldsRef.current.endDate = true;
-              setEndDate(val);
-            }}
-            onChangeReminderEnabled={(enabled) => {
-              touchedFieldsRef.current.reminder = true;
-              setReminderEnabled(enabled);
-            }}
-            onChangeReminderMinutes={(mins) => {
-              touchedFieldsRef.current.reminder = true;
-              setReminderMinutesBefore(mins);
-            }}
-          />
+          {/* Prazo Opcional & Agendamento (Início, Término & Lembrete) */}
+          <div className="space-y-2.5">
+            <div className="p-3 rounded-2xl bg-[#FAF6EF] dark:bg-[#1D1925] border border-[#E4DCE4] dark:border-[#44394F] flex flex-wrap items-center justify-between gap-2.5">
+              <div className="space-y-0.5 min-w-0">
+                <p className="text-[11px] font-bold text-[#392D4B] dark:text-[#F5F1E8] uppercase tracking-wider">
+                  Prazo & Google Agenda (Opcional)
+                </p>
+                <p className="text-[10px] text-[#756B80] dark:text-[#B6A9C3]">
+                  {hasDeadline
+                    ? "Esta demanda terá prazo definido e será sincronizada no Google Agenda."
+                    : "Demanda sem prazo obrigatório — não ocupa nem notifica no Google Agenda."}
+                </p>
+              </div>
+              <div className="inline-flex items-center p-0.5 rounded-xl bg-[#F2ECE2] dark:bg-[#2C2637] border border-[#E4DCE4] dark:border-[#44394F] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    touchedFieldsRef.current.dueDate = true;
+                    setHasDeadline(false);
+                    setDueDate("");
+                    setEndDate("");
+                    setReminderEnabled(false);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
+                    !hasDeadline
+                      ? "bg-[#FFFCF6] dark:bg-[#352D42] text-[#392D4B] dark:text-white shadow-xs"
+                      : "text-[#756B80] dark:text-[#B6A9C3]"
+                  }`}
+                >
+                  Sem prazo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    touchedFieldsRef.current.dueDate = true;
+                    setHasDeadline(true);
+                    if (!dueDate) {
+                      const d = new Date(calculateSlaDueDate(priority));
+                      try {
+                        setDueDate(format(d, "yyyy-MM-dd'T'HH:mm"));
+                      } catch {
+                        setDueDate(d.toISOString().substring(0, 16));
+                      }
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
+                    hasDeadline
+                      ? "bg-[#7455AD] text-white shadow-xs"
+                      : "text-[#756B80] dark:text-[#B6A9C3]"
+                  }`}
+                >
+                  Definir prazo
+                </button>
+              </div>
+            </div>
+
+            {hasDeadline && (
+              <div className="space-y-2 animate-in fade-in duration-150">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-semibold text-[#756B80] dark:text-[#B6A9C3]">
+                    Atalhos:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      touchedFieldsRef.current.dueDate = true;
+                      const d = new Date();
+                      d.setHours(18, 0, 0, 0);
+                      setDueDate(format(d, "yyyy-MM-dd'T'HH:mm"));
+                    }}
+                    className="px-2 py-0.5 rounded-lg text-[10px] font-semibold bg-[#F2ECE2] dark:bg-[#352D42] hover:bg-[#E7DFF5] text-[#392D4B] dark:text-[#F5F1E8] cursor-pointer"
+                  >
+                    Hoje 18h
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      touchedFieldsRef.current.dueDate = true;
+                      const d = new Date();
+                      d.setDate(d.getDate() + 1);
+                      d.setHours(18, 0, 0, 0);
+                      setDueDate(format(d, "yyyy-MM-dd'T'HH:mm"));
+                    }}
+                    className="px-2 py-0.5 rounded-lg text-[10px] font-semibold bg-[#F2ECE2] dark:bg-[#352D42] hover:bg-[#E7DFF5] text-[#392D4B] dark:text-[#F5F1E8] cursor-pointer"
+                  >
+                    Amanhã
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      touchedFieldsRef.current.dueDate = true;
+                      const d = new Date(calculateSlaDueDate(priority));
+                      setDueDate(format(d, "yyyy-MM-dd'T'HH:mm"));
+                    }}
+                    className="px-2 py-0.5 rounded-lg text-[10px] font-semibold bg-[#E7DFF5] dark:bg-[#332A45] text-[#7455AD] dark:text-[#D8C9EE] border border-[#D8C9EE] dark:border-[#44394F] cursor-pointer"
+                  >
+                    SLA automático ({priority})
+                  </button>
+                </div>
+
+                <ScheduleReminderFields
+                  startValue={dueDate}
+                  endValue={endDate}
+                  reminderEnabled={reminderEnabled}
+                  reminderMinutesBefore={reminderMinutesBefore}
+                  itemType={itemType}
+                  valueFormat="local"
+                  meetLink={meetLink}
+                  onChangeMeetLink={setMeetLink}
+                  tasks={existingTasks}
+                  onChangeStart={(val) => {
+                    touchedFieldsRef.current.dueDate = true;
+                    setDueDate(val);
+                  }}
+                  onChangeEnd={(val) => {
+                    touchedFieldsRef.current.endDate = true;
+                    setEndDate(val);
+                  }}
+                  onChangeReminderEnabled={(enabled) => {
+                    touchedFieldsRef.current.reminder = true;
+                    setReminderEnabled(enabled);
+                  }}
+                  onChangeReminderMinutes={(mins) => {
+                    touchedFieldsRef.current.reminder = true;
+                    setReminderMinutesBefore(mins);
+                  }}
+                />
+              </div>
+            )}
+          </div>
 
           {/* Tags Técnicas */}
           <div className="space-y-1">

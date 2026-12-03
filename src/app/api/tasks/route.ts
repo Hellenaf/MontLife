@@ -5,6 +5,7 @@ import {
   isHellenUser,
   HELLEN_MASTER_ID,
 } from "@/services/taskService";
+import { syncTaskCalendarForUser } from "@/services/calendarSyncService";
 import { calculateSlaDueDate } from "@/lib/sla";
 import { getSessionUser } from "@/lib/session";
 import { normalizeCategory } from "@/lib/categories";
@@ -108,26 +109,43 @@ export async function POST(req: NextRequest) {
         ? new Date(rawScheduledStart).toISOString()
         : null;
 
-    const dueDate =
-      (typeof body.due_date === "string" && body.due_date.trim()
+    const rawDueDate =
+      typeof body.due_date === "string" && body.due_date.trim()
         ? body.due_date.trim()
-        : null) ||
-      validScheduledStart ||
-      calculateSlaDueDate(priority);
+        : typeof body.current_due_date === "string" && body.current_due_date.trim()
+        ? body.current_due_date.trim()
+        : null;
+
+    const validRawDueDate =
+      rawDueDate && !isNaN(new Date(rawDueDate).getTime())
+        ? new Date(rawDueDate).toISOString()
+        : null;
+
+    // Deadlines are OPTIONAL: only set a deadline if explicitly provided or requested via use_sla_due_date
+    const explicitNoDeadline = body.has_due_date === false;
+    const dueDate = explicitNoDeadline
+      ? ""
+      : validRawDueDate ||
+        validScheduledStart ||
+        (body.use_sla_due_date === true ? calculateSlaDueDate(priority) : "");
+
+    const hasDueDate = Boolean(dueDate);
+    const effectiveScheduledStart = hasDueDate ? validScheduledStart || dueDate : null;
 
     let validScheduledEnd: string | null = null;
-    if (rawScheduledEnd && !isNaN(new Date(rawScheduledEnd).getTime())) {
-      const refStartMs = new Date(validScheduledStart || dueDate).getTime();
+    if (hasDueDate && rawScheduledEnd && !isNaN(new Date(rawScheduledEnd).getTime())) {
+      const refStartMs = new Date(effectiveScheduledStart || dueDate).getTime();
       const endMs = new Date(rawScheduledEnd).getTime();
       if (!isNaN(refStartMs) && endMs > refStartMs) {
         validScheduledEnd = new Date(endMs).toISOString();
       }
     }
 
-    const reminderEnabled =
-      typeof body.reminder_enabled === "boolean"
-        ? body.reminder_enabled
-        : Boolean(validScheduledEnd || body.item_type === "activity");
+    const reminderEnabled = !hasDueDate
+      ? false
+      : typeof body.reminder_enabled === "boolean"
+      ? body.reminder_enabled
+      : Boolean(validScheduledEnd || body.item_type === "activity");
 
     const parsedReminderMinutes =
       typeof body.reminder_minutes_before === "number" &&
@@ -184,9 +202,10 @@ export async function POST(req: NextRequest) {
       created_at: new Date().toISOString(),
       started_at: null,
       completed_at: null,
+      has_due_date: hasDueDate,
       original_due_date: dueDate,
-      current_due_date: validScheduledStart || dueDate,
-      scheduled_start: validScheduledStart,
+      current_due_date: hasDueDate ? effectiveScheduledStart || dueDate : "",
+      scheduled_start: effectiveScheduledStart,
       scheduled_end: validScheduledEnd,
       reminder_enabled: reminderEnabled,
       reminder_minutes_before: reminderMinutesBefore,
@@ -196,7 +215,10 @@ export async function POST(req: NextRequest) {
       resolution_notes: null,
       cancel_reason: null,
       google_task_id: null,
-      google_calendar_event_id: null,
+      google_calendar_event_id:
+        typeof body.google_calendar_event_id === "string" && body.google_calendar_event_id.trim()
+          ? body.google_calendar_event_id.trim()
+          : null,
       learning_resources: body.learning_resources || {
         youtube_videos: [],
         search_queries: [],
@@ -208,7 +230,11 @@ export async function POST(req: NextRequest) {
     };
 
     // Save directly to native Cloud Firestore
-    const saved = await saveTaskToDb(newTask, targetUserId);
+    let saved = await saveTaskToDb(newTask, targetUserId);
+    // Sync to Google Calendar ONLY if task has an explicit deadline
+    if (hasDueDate) {
+      saved = await syncTaskCalendarForUser(saved, targetUserId);
+    }
     return NextResponse.json({ success: true, task: saved }, { status: 201 });
   } catch (error: unknown) {
     console.error("POST /api/tasks error:", error);

@@ -5,6 +5,8 @@ import { fetchYouTubeResources } from "@/services/googleService";
 import { calculateSlaDueDate } from "@/lib/sla";
 import { findSimilarTasks } from "@/lib/taskDeduplication";
 import { getSessionUser } from "@/lib/session";
+import { runWithAiUsageContext } from "@/lib/aiUsageContext";
+import { recordAiCacheHit } from "@/services/aiUsageService";
 import { GeminiTriageResponse } from "@/types";
 
 // In-memory sliding window rate limiter: max 25 calls per user per minute
@@ -54,13 +56,20 @@ export async function POST(req: NextRequest) {
     const cleanInput = raw_input.trim();
 
     // 1. Run Gemini Triage (versioned cache, respects force_fresh_ai, never caches fallback errors)
-    const triageResult = await triageInputWithGeminiDetailed(cleanInput, undefined, {
-      forceFresh: Boolean(force_fresh_ai),
-    });
+    const triageResult = await runWithAiUsageContext(
+      { userId, feature: "triage" },
+      () =>
+        triageInputWithGeminiDetailed(cleanInput, undefined, {
+          forceFresh: Boolean(force_fresh_ai),
+        })
+    );
     const triage: GeminiTriageResponse = triageResult.triage;
     const fromCache = triageResult.source === "cache";
     const aiUsed = triageResult.source === "gemini" || triageResult.source === "cache";
     const tokensSaved = fromCache ? 450 : 0;
+    if (fromCache) {
+      void recordAiCacheHit(userId, "triage", tokensSaved);
+    }
 
     if (triageResult.source === "fallback" && triageResult.errorReason) {
       console.warn("[POST /api/triage] Fallback heuristic used:", triageResult.errorReason);

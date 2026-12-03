@@ -5,7 +5,6 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard,
-  Sunrise,
   CheckSquare,
   Kanban,
   Calendar,
@@ -108,10 +107,7 @@ export function GlobalSidebar({
   const groups: NavGroup[] = [
     {
       title: "WORKSPACE",
-      items: [
-        { href: "/", label: "Visão geral", icon: LayoutDashboard },
-        { href: "/meu-dia", label: "Meu dia", icon: Sunrise },
-      ],
+      items: [{ href: "/", label: "Visão geral", icon: LayoutDashboard }],
     },
     {
       title: "ORGANIZAÇÃO",

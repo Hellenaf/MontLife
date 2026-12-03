@@ -3,6 +3,7 @@ import { getTasksFromDb, saveTaskToDb } from "@/services/taskService";
 import { categorizeTaskWithAI, synthesizeValidationSteps } from "@/services/geminiService";
 import { fetchYouTubeResources } from "@/services/googleService";
 import { getSessionUser } from "@/lib/session";
+import { runWithAiUsageContext } from "@/lib/aiUsageContext";
 import { normalizeCategory } from "@/lib/categories";
 
 export async function POST(req: NextRequest) {
@@ -37,10 +38,14 @@ export async function POST(req: NextRequest) {
       .slice(0, 10);
 
     for (const task of tasksToProcess) {
-      const aiData = await categorizeTaskWithAI(
-        task.title,
-        task.description,
-        task.account_type
+      const aiData = await runWithAiUsageContext(
+        { userId, feature: "categorize" },
+        () =>
+          categorizeTaskWithAI(
+            task.title,
+            task.description,
+            task.account_type
+          )
       );
 
       let hasChanges = false;

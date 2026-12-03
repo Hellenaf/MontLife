@@ -1,9 +1,14 @@
 "use client";
 
-import React from "react";
-import { MyDayView } from "@/components/modules/MyDayView";
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
 
-export default function MyDayPage() {
-  return <MyDayView />;
+export default function MyDayRedirectPage() {
+  const router = useRouter();
+
+  useEffect(() => {
+    router.replace("/");
+  }, [router]);
+
+  return null;
 }
-

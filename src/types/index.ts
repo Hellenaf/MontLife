@@ -114,6 +114,7 @@ export interface Task {
   created_at: string;
   started_at: string | null;
   completed_at: string | null;
+  has_due_date?: boolean;
   original_due_date: string;
   current_due_date: string;
   scheduled_start?: string | null;

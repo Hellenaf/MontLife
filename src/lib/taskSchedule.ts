@@ -24,17 +24,33 @@ export function toDateTimeLocalValue(val?: string | null): string {
 }
 
 /**
+ * Indica se a tarefa possui prazo ou agendamento explícito definido.
+ * Demandas sem prazo retornam false e não devem ir para o Google Agenda nem contar como atrasadas.
+ */
+export function hasTaskDeadline(task: Task): boolean {
+  if (task.deadline_extensions && task.deadline_extensions.length > 0) {
+    const lastExtension = task.deadline_extensions[task.deadline_extensions.length - 1];
+    if (isValidIsoDate(lastExtension?.new_date)) return true;
+  }
+  if (isValidIsoDate(task.scheduled_start)) return true;
+  if (isValidIsoDate(task.current_due_date)) return true;
+  if (task.has_due_date === false) return false;
+  if (isValidIsoDate(task.original_due_date)) return true;
+  return false;
+}
+
+/**
  * Retorna a data operacional exata em que a tarefa deve aparecer no calendário:
  * 1. Se foi adiada/estendida: utiliza o ÚLTIMO PRAZO estendido.
  * 2. Se possui scheduled_start definido: utiliza scheduled_start.
  * 3. Se tem prazo (current_due_date ou original_due_date): utiliza o prazo final.
- * 4. Se NÃO TEM PRAZO: registra no dia em que foi criada (created_at).
+ * 4. Se NÃO TEM PRAZO: retorna "" (vazio).
  */
 export function getTaskScheduleDate(task: Task): string {
   // 1. Último prazo estendido
   if (task.deadline_extensions && task.deadline_extensions.length > 0) {
     const lastExtension = task.deadline_extensions[task.deadline_extensions.length - 1];
-    if (lastExtension?.new_date && lastExtension.new_date.trim()) {
+    if (isValidIsoDate(lastExtension?.new_date)) {
       return lastExtension.new_date;
     }
   }
@@ -45,21 +61,17 @@ export function getTaskScheduleDate(task: Task): string {
   }
 
   // 3. Prazo atual / limite da tarefa
-  if (task.current_due_date && task.current_due_date.trim()) {
+  if (isValidIsoDate(task.current_due_date)) {
     return task.current_due_date;
   }
 
-  // 4. Prazo original
-  if (task.original_due_date && task.original_due_date.trim()) {
+  // 4. Prazo original (somente se não foi explicitamente marcado sem prazo)
+  if (task.has_due_date !== false && isValidIsoDate(task.original_due_date)) {
     return task.original_due_date;
   }
 
-  // 5. Sem prazo: registra na data em que foi criada
-  if (task.created_at && task.created_at.trim()) {
-    return task.created_at;
-  }
-
-  return new Date().toISOString();
+  // 5. Sem prazo definido
+  return "";
 }
 
 /**
@@ -90,19 +102,18 @@ export function hasScheduledTimeRange(task: Task): boolean {
 }
 
 /**
- * Verifica se a tarefa está agendada para o dia especificado
+ * Verifica se a tarefa está agendada para o dia especificado.
+ * Demandas sem prazo explícito retornam false.
  */
 export function isTaskScheduledForDay(task: Task, day: Date): boolean {
+  if (!hasTaskDeadline(task)) return false;
   try {
     const scheduleDateStr = getTaskScheduleDate(task);
+    if (!scheduleDateStr) return false;
     const date = parseISO(scheduleDateStr);
+    if (isNaN(date.getTime())) return false;
     return isSameDay(date, day);
   } catch {
-    try {
-      if (task.created_at) {
-        return isSameDay(parseISO(task.created_at), day);
-      }
-    } catch {}
     return false;
   }
 }
@@ -112,12 +123,12 @@ export function isTaskScheduledForDay(task: Task, day: Date): boolean {
  */
 export function isTaskAllDay(task: Task): boolean {
   try {
-    if (!task.scheduled_start && !task.current_due_date && !task.original_due_date) {
+    if (!hasTaskDeadline(task)) {
       return true;
     }
 
     const scheduleDateStr = getTaskScheduleDate(task);
-    if (!scheduleDateStr.includes("T")) return true; // formato YYYY-MM-DD
+    if (!scheduleDateStr || !scheduleDateStr.includes("T")) return true; // formato YYYY-MM-DD
 
     const date = parseISO(scheduleDateStr);
     const isStartMidnight = getHours(date) === 0 && getMinutes(date) === 0;
@@ -137,9 +148,12 @@ export function isTaskAllDay(task: Task): boolean {
 }
 
 /**
- * Formata intervalo de horário amigável para exibição (ex: "14:00 - 16:00", "14:00" ou "Dia todo").
+ * Formata intervalo de horário amigável para exibição (ex: "14:00 - 16:00", "14:00", "Dia todo" ou "Sem prazo").
  */
 export function formatTaskTimeRange(task: Task): string {
+  if (!hasTaskDeadline(task)) {
+    return "Sem prazo";
+  }
   if (isTaskAllDay(task)) {
     return "Dia todo";
   }
@@ -255,7 +269,7 @@ export function findScheduleConflicts(
   for (const t of tasks) {
     if (t.id === excludeTaskId) continue;
     if (t.status === "COMPLETED" || t.status === "CANCELED") continue;
-    if (isTaskAllDay(t)) continue;
+    if (!hasTaskDeadline(t) || isTaskAllDay(t)) continue;
 
     const tStartStr = getTaskScheduleDate(t);
     if (!isValidIsoDate(tStartStr)) continue;

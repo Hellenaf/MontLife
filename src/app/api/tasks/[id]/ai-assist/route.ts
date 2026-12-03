@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/session";
 import { getTasksFromDb, findSimilarCompletedTasks } from "@/services/taskService";
 import { assistTaskWithAI } from "@/services/geminiService";
+import { runWithAiUsageContext } from "@/lib/aiUsageContext";
 
 const assistRateLimits = new Map<string, number[]>();
 
@@ -50,7 +51,10 @@ export async function POST(
     }
 
     const similar = await findSimilarCompletedTasks(task.tags || [], task.title, userId);
-    const assist = await assistTaskWithAI(task, similar, mode);
+    const assist = await runWithAiUsageContext(
+      { userId, feature: "task_assist" },
+      () => assistTaskWithAI(task, similar, mode)
+    );
 
     return NextResponse.json({
       success: true,

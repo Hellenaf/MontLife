@@ -40,6 +40,7 @@ import { ptBR } from "date-fns/locale";
 import { FormattedText } from "@/components/FormattedText";
 import { MontLifeLogo } from "@/components/MontLifeLogo";
 import { normalizeCategory } from "@/lib/categories";
+import { hasTaskDeadline } from "@/lib/taskSchedule";
 
 interface ReportsViewProps {
   tasks: Task[];
@@ -209,21 +210,35 @@ export function ReportsView({ tasks, accountFilter = "all", onBackToTasks }: Rep
   const inProgressPct = total > 0 ? Math.round((inProgressCount / total) * 100) : 0;
   const canceledPct = total > 0 ? Math.round((canceledCount / total) * 100) : 0;
 
-  const onTimeCount = completed.filter(
+  // SLA is audited strictly over completed tasks that had an explicit deadline
+  const completedWithDeadline = completed.filter((t) => hasTaskDeadline(t));
+  const completedWithDeadlineCount = completedWithDeadline.length;
+  const completedWithoutDeadlineCount = completedCount - completedWithDeadlineCount;
+
+  const onTimeCount = completedWithDeadline.filter(
     (t) => t.met_original_sla === true && (t.extension_count || 0) === 0
   ).length;
 
-  const extendedAndCompletedCount = completed.filter(
+  const extendedAndCompletedCount = completedWithDeadline.filter(
     (t) => (t.extension_count || 0) > 0
   ).length;
 
-  const breachedCount = completed.filter(
+  const breachedCount = completedWithDeadline.filter(
     (t) => t.met_original_sla === false && (t.extension_count || 0) === 0
   ).length;
 
-  const onTimePct = completedCount > 0 ? Math.round((onTimeCount / completedCount) * 100) : 0;
-  const extendedPct = completedCount > 0 ? Math.round((extendedAndCompletedCount / completedCount) * 100) : 0;
-  const breachedPct = completedCount > 0 ? Math.round((breachedCount / completedCount) * 100) : 0;
+  const onTimePct =
+    completedWithDeadlineCount > 0
+      ? Math.round((onTimeCount / completedWithDeadlineCount) * 100)
+      : 0;
+  const extendedPct =
+    completedWithDeadlineCount > 0
+      ? Math.round((extendedAndCompletedCount / completedWithDeadlineCount) * 100)
+      : 0;
+  const breachedPct =
+    completedWithDeadlineCount > 0
+      ? Math.round((breachedCount / completedWithDeadlineCount) * 100)
+      : 0;
 
   // 1. Categoria Counts unificadas e normalizadas
   const categoryCounts = useMemo(() => {
@@ -262,17 +277,29 @@ export function ReportsView({ tasks, accountFilter = "all", onBackToTasks }: Rep
       .sort((a, b) => b.total - a.total);
   }, [filteredTasks, total]);
 
-  // 3. Tempo Médio de Cumprimento de Demandas (Lead Time & Resolução)
+  // 3. Tempo Médio de Resolução de Demandas (Ciclo Total, Execução Ativa, Mediana, Por Prioridade & Categoria)
   const resolutionMetrics = useMemo(() => {
     const completedTasksWithDates = completed.filter((t) =>
       Boolean(t.created_at && (t.completed_at || t.current_due_date))
     );
 
     const formatDuration = (hours: number): string => {
-      if (hours <= 0.1) return "< 1 hora";
-      if (hours < 1) return `${Math.round(hours * 60)} min`;
-      if (hours < 24) return `${hours.toFixed(1)} horas`;
+      if (!Number.isFinite(hours) || hours < 0) return "N/D";
+      if (hours < 1) {
+        const mins = Math.max(1, Math.round(hours * 60));
+        return `${mins} min`;
+      }
+      if (hours < 24) {
+        const wholeH = Math.floor(hours);
+        const remM = Math.round((hours - wholeH) * 60);
+        return remM > 0 ? `${wholeH}h ${remM}m` : `${wholeH}h`;
+      }
       const days = hours / 24;
+      if (days < 7) {
+        const wholeD = Math.floor(days);
+        const remH = Math.round((days - wholeD) * 24);
+        return remH > 0 ? `${wholeD}d ${remH}h` : `${wholeD}d`;
+      }
       return `${days.toFixed(1)} dias`;
     };
 
@@ -281,19 +308,42 @@ export function ReportsView({ tasks, accountFilter = "all", onBackToTasks }: Rep
         avgHours: 0,
         avgDays: 0,
         avgLabel: "N/D",
+        medianLabel: "N/D",
+        activeAvgLabel: "N/D",
+        activeValidCount: 0,
+        avgWithDeadlineLabel: "—",
+        withDeadlineCount: 0,
+        avgWithoutDeadlineLabel: "—",
+        withoutDeadlineCount: 0,
         fastestLabel: "N/D",
         longestLabel: "N/D",
         avgLabelP1: "—",
         avgLabelP2: "—",
         avgLabelP3: "—",
         avgLabelP4: "—",
+        priorityBreakdown: [
+          { priority: "P1", label: "Crítica / Urgente", avgLabel: "—", count: 0, pctBar: 0 },
+          { priority: "P2", label: "Alta Prioridade", avgLabel: "—", count: 0, pctBar: 0 },
+          { priority: "P3", label: "Média / Operacional", avgLabel: "—", count: 0, pctBar: 0 },
+          { priority: "P4", label: "Baixa / Planejada", avgLabel: "—", count: 0, pctBar: 0 },
+        ],
+        categoryResolution: [] as { category: string; avgLabel: string; count: number; pctBar: number }[],
         validCount: 0,
       };
     }
 
+    const allDurationsMs: number[] = [];
     let totalDurationMs = 0;
     let minMs = Infinity;
     let maxMs = 0;
+
+    let activeTotalMs = 0;
+    let activeCount = 0;
+
+    let withDueTotalMs = 0;
+    let withDueCount = 0;
+    let withoutDueTotalMs = 0;
+    let withoutDueCount = 0;
 
     const byPriority: Record<string, { totalMs: number; count: number }> = {
       P1: { totalMs: 0, count: 0 },
@@ -301,6 +351,8 @@ export function ReportsView({ tasks, accountFilter = "all", onBackToTasks }: Rep
       P3: { totalMs: 0, count: 0 },
       P4: { totalMs: 0, count: 0 },
     };
+
+    const byCategory: Record<string, { totalMs: number; count: number }> = {};
 
     for (const t of completedTasksWithDates) {
       try {
@@ -312,42 +364,125 @@ export function ReportsView({ tasks, accountFilter = "all", onBackToTasks }: Rep
         let diff = finished - created;
         if (diff < 0) diff = 1800000; // fallback 30m para datas invertidas
 
+        allDurationsMs.push(diff);
         totalDurationMs += diff;
         if (diff < minMs) minMs = diff;
         if (diff > maxMs) maxMs = diff;
+
+        // Execução ativa (started_at -> completed_at)
+        if (t.started_at && t.completed_at) {
+          const started = parseISO(t.started_at).getTime();
+          const comp = parseISO(t.completed_at).getTime();
+          if (!isNaN(started) && !isNaN(comp) && comp >= started) {
+            activeTotalMs += Math.max(60000, comp - started);
+            activeCount += 1;
+          }
+        }
+
+        // Com prazo vs Sem prazo
+        if (hasTaskDeadline(t)) {
+          withDueTotalMs += diff;
+          withDueCount += 1;
+        } else {
+          withoutDueTotalMs += diff;
+          withoutDueCount += 1;
+        }
 
         const pri = t.priority || "P3";
         if (byPriority[pri]) {
           byPriority[pri].totalMs += diff;
           byPriority[pri].count += 1;
         }
+
+        const cat = normalizeCategory(t.category);
+        if (!byCategory[cat]) {
+          byCategory[cat] = { totalMs: 0, count: 0 };
+        }
+        byCategory[cat].totalMs += diff;
+        byCategory[cat].count += 1;
       } catch {
         // ignore
       }
     }
 
-    const count = completedTasksWithDates.length;
+    const count = allDurationsMs.length;
     const avgMs = count > 0 ? totalDurationMs / count : 0;
     const avgHours = avgMs / (1000 * 3600);
     const avgDays = avgHours / 24;
 
-    const calcPriLabel = (pri: string) => {
+    // Mediana
+    const sortedMs = [...allDurationsMs].sort((a, b) => a - b);
+    const mid = Math.floor(sortedMs.length / 2);
+    const medianMs =
+      sortedMs.length === 0
+        ? 0
+        : sortedMs.length % 2 !== 0
+        ? sortedMs[mid]
+        : (sortedMs[mid - 1] + sortedMs[mid]) / 2;
+
+    const priAvgs = (["P1", "P2", "P3", "P4"] as const).map((pri) => {
       const p = byPriority[pri];
-      if (!p || p.count === 0) return "—";
-      const h = p.totalMs / p.count / (1000 * 3600);
-      return formatDuration(h);
+      const h = p && p.count > 0 ? p.totalMs / p.count / (1000 * 3600) : 0;
+      return { pri, count: p?.count || 0, hours: h };
+    });
+    const maxPriHours = Math.max(0.1, ...priAvgs.map((x) => x.hours));
+
+    const priNames: Record<string, string> = {
+      P1: "Crítica / Urgente",
+      P2: "Alta Prioridade",
+      P3: "Média / Operacional",
+      P4: "Baixa / Planejada",
     };
+
+    const priorityBreakdown = priAvgs.map((x) => ({
+      priority: x.pri,
+      label: priNames[x.pri],
+      avgLabel: x.count > 0 ? formatDuration(x.hours) : "—",
+      count: x.count,
+      pctBar: x.count > 0 ? Math.max(12, Math.round((x.hours / maxPriHours) * 100)) : 0,
+    }));
+
+    const catList = Object.entries(byCategory)
+      .map(([cat, info]) => ({
+        category: cat,
+        count: info.count,
+        hours: info.totalMs / info.count / (1000 * 3600),
+      }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+    const maxCatHours = Math.max(0.1, ...catList.map((c) => c.hours));
+
+    const categoryResolution = catList.map((c) => ({
+      category: c.category,
+      count: c.count,
+      avgLabel: formatDuration(c.hours),
+      pctBar: Math.max(12, Math.round((c.hours / maxCatHours) * 100)),
+    }));
 
     return {
       avgHours,
       avgDays,
-      avgLabel: formatDuration(avgHours),
+      avgLabel: count > 0 ? formatDuration(avgHours) : "N/D",
+      medianLabel: count > 0 ? formatDuration(medianMs / (1000 * 3600)) : "N/D",
+      activeAvgLabel:
+        activeCount > 0 ? formatDuration(activeTotalMs / activeCount / (1000 * 3600)) : "N/D",
+      activeValidCount: activeCount,
+      avgWithDeadlineLabel:
+        withDueCount > 0 ? formatDuration(withDueTotalMs / withDueCount / (1000 * 3600)) : "—",
+      withDeadlineCount: withDueCount,
+      avgWithoutDeadlineLabel:
+        withoutDueCount > 0
+          ? formatDuration(withoutDueTotalMs / withoutDueCount / (1000 * 3600))
+          : "—",
+      withoutDeadlineCount: withoutDueCount,
       fastestLabel: minMs === Infinity ? "N/D" : formatDuration(minMs / (1000 * 3600)),
       longestLabel: maxMs === 0 ? "N/D" : formatDuration(maxMs / (1000 * 3600)),
-      avgLabelP1: calcPriLabel("P1"),
-      avgLabelP2: calcPriLabel("P2"),
-      avgLabelP3: calcPriLabel("P3"),
-      avgLabelP4: calcPriLabel("P4"),
+      avgLabelP1: priorityBreakdown[0].avgLabel,
+      avgLabelP2: priorityBreakdown[1].avgLabel,
+      avgLabelP3: priorityBreakdown[2].avgLabel,
+      avgLabelP4: priorityBreakdown[3].avgLabel,
+      priorityBreakdown,
+      categoryResolution,
       validCount: count,
     };
   }, [completed]);
@@ -1365,10 +1500,10 @@ export function ReportsView({ tasks, accountFilter = "all", onBackToTasks }: Rep
                   <div className="flex flex-wrap items-center justify-between gap-1">
                     <span className="text-[11px] sm:text-xs font-semibold text-[#7455AD] dark:text-[#B6A2DB] flex items-center gap-1 sm:gap-1.5">
                       <Timer className="w-3.5 h-3.5 shrink-0" />
-                      <span>Lead Time</span>
+                      <span>Tempo Médio Geral</span>
                     </span>
                     <span className="text-[10px] px-1.5 sm:px-2 py-0.5 rounded-full bg-[#E7DFF5] dark:bg-indigo-950/60 text-[#7455AD] dark:text-[#B6A2DB] font-mono font-bold">
-                      {resolutionMetrics.validCount} audit.
+                      {resolutionMetrics.validCount} concl.
                     </span>
                   </div>
                   <div className="flex items-baseline gap-2">
@@ -1377,28 +1512,40 @@ export function ReportsView({ tasks, accountFilter = "all", onBackToTasks }: Rep
                     </span>
                   </div>
                   <p className="text-[10px] sm:text-[11px] text-[#756B80] dark:text-[#B6A9C3] leading-snug">
-                    Ciclo médio criação até entrega
+                    Mediana: <strong className="text-[#392D4B] dark:text-[#F5F1E8] font-mono">{resolutionMetrics.medianLabel}</strong>
+                    {resolutionMetrics.activeValidCount > 0 && (
+                      <> • Ativo: <strong className="text-[#7455AD] dark:text-[#B6A2DB] font-mono">{resolutionMetrics.activeAvgLabel}</strong></>
+                    )}
                   </p>
                 </div>
 
-                {/* 2. VELOCIDADE EXTREMA (MAIS ÁGIL VS MAIS LONGA) */}
+                {/* 2. RESOLUÇÃO COM PRAZO VS SEM PRAZO */}
                 <div className="p-3 sm:p-4 rounded-2xl bg-[#FFFCF6] dark:bg-[#2C2637] border border-[#E4DCE4] dark:border-[#44394F] space-y-1.5 sm:space-y-2 shadow-sm">
                   <div className="flex flex-wrap items-center justify-between gap-1">
                     <span className="text-[11px] sm:text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 sm:gap-1.5">
                       <Zap className="w-3.5 h-3.5 shrink-0" />
-                      <span>Mais Ágil</span>
+                      <span>Com vs. Sem Prazo</span>
                     </span>
                     <span className="text-[10px] px-1.5 sm:px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 font-mono font-bold">
-                      Recorde
+                      Agilidade
                     </span>
                   </div>
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 font-mono">
-                      {resolutionMetrics.fastestLabel}
-                    </span>
+                  <div className="flex items-baseline gap-3">
+                    <div>
+                      <span className="text-[10px] text-[#756B80] dark:text-[#B6A9C3] block">Com prazo ({resolutionMetrics.withDeadlineCount})</span>
+                      <span className="text-sm sm:text-base font-black text-[#392D4B] dark:text-white font-mono">
+                        {resolutionMetrics.avgWithDeadlineLabel}
+                      </span>
+                    </div>
+                    <div className="border-l border-[#E4DCE4] dark:border-[#44394F] pl-3">
+                      <span className="text-[10px] text-[#756B80] dark:text-[#B6A9C3] block">Sem prazo ({resolutionMetrics.withoutDeadlineCount})</span>
+                      <span className="text-sm sm:text-base font-black text-emerald-600 dark:text-emerald-400 font-mono">
+                        {resolutionMetrics.avgWithoutDeadlineLabel}
+                      </span>
+                    </div>
                   </div>
                   <p className="text-[10px] sm:text-[11px] text-[#756B80] dark:text-[#B6A9C3] leading-snug">
-                    Maior ciclo: <strong className="text-slate-700 dark:text-slate-300 font-mono">{resolutionMetrics.longestLabel}</strong>
+                    Mais rápida: <strong className="font-mono text-emerald-600 dark:text-emerald-400">{resolutionMetrics.fastestLabel}</strong> • Maior: <strong className="font-mono">{resolutionMetrics.longestLabel}</strong>
                   </p>
                 </div>
 
@@ -1452,79 +1599,96 @@ export function ReportsView({ tasks, accountFilter = "all", onBackToTasks }: Rep
 
               {/* Priority & Complexidade Performance Grid */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* Card 1: Ciclo Médio por Prioridade */}
+                {/* Card 1: Tempo Médio de Resolução por Prioridade + Categoria */}
                 <div className="p-4 sm:p-5 rounded-2xl bg-[#FFFCF6] dark:bg-[#2C2637] border border-[#E4DCE4] dark:border-[#44394F] space-y-4 shadow-sm">
                   <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#E5E0D6] dark:border-[#44394F]/80 pb-3">
                     <div className="flex items-center gap-2">
                       <Gauge className="w-4 h-4 text-[#7455AD] shrink-0" />
                       <h3 className="text-xs font-bold uppercase tracking-wider text-[#392D4B] dark:text-white">
-                        Lead Time por Nível de Prioridade
+                        Tempo Médio de Resolução por Prioridade
                       </h3>
                     </div>
-                    <span className="text-xs text-slate-400">Tempo médio de entrega</span>
+                    <span className="text-[11px] font-mono text-[#756B80] dark:text-[#B6A9C3]">
+                      Média geral: {resolutionMetrics.avgLabel}
+                    </span>
                   </div>
 
                   <div className="space-y-3">
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-slate-700 dark:text-slate-300 flex items-center gap-1.5 font-medium">
-                          <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">P1</span>
-                          Crítica / Urgente
-                        </span>
-                        <strong className="text-rose-600 dark:text-rose-400 font-mono">
-                          {resolutionMetrics.avgLabelP1}
-                        </strong>
-                      </div>
-                      <div className="w-full bg-[#F2ECE2] dark:bg-[#352D42] h-1.5 rounded-full overflow-hidden">
-                        <div className="bg-rose-500 h-full rounded-full" style={{ width: "95%" }} />
-                      </div>
-                    </div>
+                    {resolutionMetrics.priorityBreakdown.map((item) => {
+                      const badgeCls =
+                        item.priority === "P1"
+                          ? "bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300"
+                          : item.priority === "P2"
+                          ? "bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300"
+                          : item.priority === "P3"
+                          ? "bg-[#E7DFF5] dark:bg-[#332A45] text-[#654696] dark:text-[#D8C9EE]"
+                          : "bg-[#F2ECE2] dark:bg-[#352D42] text-slate-700 dark:text-slate-300";
+                      const barCls =
+                        item.priority === "P1"
+                          ? "bg-rose-500"
+                          : item.priority === "P2"
+                          ? "bg-amber-500"
+                          : item.priority === "P3"
+                          ? "bg-[#7455AD]"
+                          : "bg-slate-400";
+                      const valueCls =
+                        item.priority === "P1"
+                          ? "text-rose-600 dark:text-rose-400"
+                          : item.priority === "P2"
+                          ? "text-amber-600 dark:text-amber-400"
+                          : item.priority === "P3"
+                          ? "text-[#7455AD] dark:text-[#B6A2DB]"
+                          : "text-slate-600 dark:text-[#B6A9C3]";
 
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-slate-700 dark:text-slate-300 flex items-center gap-1.5 font-medium">
-                          <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300">P2</span>
-                          Alta Prioridade
-                        </span>
-                        <strong className="text-amber-600 dark:text-amber-400 font-mono">
-                          {resolutionMetrics.avgLabelP2}
-                        </strong>
-                      </div>
-                      <div className="w-full bg-[#F2ECE2] dark:bg-[#352D42] h-1.5 rounded-full overflow-hidden">
-                        <div className="bg-amber-500 h-full rounded-full" style={{ width: "80%" }} />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-slate-700 dark:text-slate-300 flex items-center gap-1.5 font-medium">
-                          <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-indigo-100 dark:bg-indigo-950/60 text-[#654696] dark:text-[#D8C9EE]">P3</span>
-                          Média / Operacional
-                        </span>
-                        <strong className="text-[#7455AD] dark:text-[#B6A2DB] font-mono">
-                          {resolutionMetrics.avgLabelP3}
-                        </strong>
-                      </div>
-                      <div className="w-full bg-[#F2ECE2] dark:bg-[#352D42] h-1.5 rounded-full overflow-hidden">
-                        <div className="bg-indigo-500 h-full rounded-full" style={{ width: "60%" }} />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-slate-700 dark:text-slate-300 flex items-center gap-1.5 font-medium">
-                          <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-[#F2ECE2] dark:bg-[#352D42] text-slate-700 dark:text-slate-300">P4</span>
-                          Baixa / Planejada
-                        </span>
-                        <strong className="text-slate-600 dark:text-[#B6A9C3] font-mono">
-                          {resolutionMetrics.avgLabelP4}
-                        </strong>
-                      </div>
-                      <div className="w-full bg-[#F2ECE2] dark:bg-[#352D42] h-1.5 rounded-full overflow-hidden">
-                        <div className="bg-slate-400 h-full rounded-full" style={{ width: "40%" }} />
-                      </div>
-                    </div>
+                      return (
+                        <div key={item.priority} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-slate-700 dark:text-slate-300 flex items-center gap-1.5 font-medium">
+                              <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${badgeCls}`}>
+                                {item.priority}
+                              </span>
+                              {item.label}
+                              <span className="text-[10px] font-mono text-[#756B80] dark:text-[#B6A9C3]">
+                                ({item.count})
+                              </span>
+                            </span>
+                            <strong className={`font-mono ${valueCls}`}>
+                              {item.avgLabel}
+                            </strong>
+                          </div>
+                          <div className="w-full bg-[#F2ECE2] dark:bg-[#352D42] h-1.5 rounded-full overflow-hidden">
+                            <div
+                              className={`${barCls} h-full rounded-full transition-all duration-300`}
+                              style={{ width: `${item.pctBar}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
+
+                  {resolutionMetrics.categoryResolution.length > 0 && (
+                    <div className="pt-3 border-t border-[#E5E0D6] dark:border-[#44394F]/80 space-y-2">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-[#756B80] dark:text-[#B6A9C3]">
+                        Média por categoria (top concluídas)
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {resolutionMetrics.categoryResolution.map((c) => (
+                          <div
+                            key={c.category}
+                            className="px-2.5 py-1.5 rounded-lg bg-[#FAF6EF] dark:bg-[#241F2D] border border-[#E4DCE4] dark:border-[#44394F] flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <span className="truncate text-[#392D4B] dark:text-[#F5F1E8] font-medium">
+                              {c.category}
+                            </span>
+                            <span className="font-mono font-bold text-[#7455AD] dark:text-[#B6A2DB] shrink-0">
+                              {c.avgLabel}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Card 2: Matriz de Prioridade & Volume de Demandas */}
@@ -1633,8 +1797,15 @@ export function ReportsView({ tasks, accountFilter = "all", onBackToTasks }: Rep
                     </div>
                   </div>
 
-                  <div className="p-3 rounded-xl bg-[#FAF6EF] dark:bg-[#1D1925] border border-[#E4DCE4] dark:border-[#44394F] text-[11px] text-[#756B80] dark:text-[#B6A9C3]">
-                    💡 <strong>Índice de Confiabilidade:</strong> {onTimePct + extendedPct}% das tarefas concluídas tiveram seus prazos devidamente gerenciados e cumpridos.
+                  <div className="p-3 rounded-xl bg-[#FAF6EF] dark:bg-[#1D1925] border border-[#E4DCE4] dark:border-[#44394F] text-[11px] text-[#756B80] dark:text-[#B6A9C3] space-y-1">
+                    <p>
+                      💡 <strong>Índice de Confiabilidade:</strong> {onTimePct + extendedPct}% das {completedWithDeadlineCount} demanda(s) com prazo definido foram gerenciadas e cumpridas.
+                    </p>
+                    {completedWithoutDeadlineCount > 0 && (
+                      <p className="text-[10px]">
+                        • {completedWithoutDeadlineCount} demanda(s) concluída(s) sem prazo obrigatório (não penalizam o SLA; entram na média de resolução).
+                      </p>
+                    )}
                   </div>
                 </div>
 

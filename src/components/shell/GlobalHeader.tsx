@@ -26,14 +26,13 @@ import {
   MicOff,
 } from "lucide-react";
 import { useWorkspace } from "@/context/WorkspaceContext";
-import { getTaskScheduleDate, formatTaskTimeRange } from "@/lib/taskSchedule";
+import { getTaskScheduleDate, hasTaskDeadline, formatTaskTimeRange } from "@/lib/taskSchedule";
 import { isTaskOverdue } from "@/lib/sla";
 import { format, parseISO, isToday } from "date-fns";
 import { ptBR } from "date-fns/locale";
 
 const ROUTE_META: Record<string, { section: string; label: string }> = {
   "/": { section: "Workspace", label: "Visão geral" },
-  "/meu-dia": { section: "Workspace", label: "Meu dia" },
   "/demandas": { section: "Organização", label: "Demandas" },
   "/kanban": { section: "Organização", label: "Kanban" },
   "/agenda": { section: "Organização", label: "Agenda" },
@@ -100,10 +99,10 @@ export function GlobalHeader({ onOpenMobileMenu }: GlobalHeaderProps) {
     return () => document.removeEventListener("mousedown", onOutside);
   }, [isCreateMenuOpen, isNotifOpen]);
 
-  // Notifications: overdue + due today + reminders
+  // Notifications: overdue + due today + reminders (ONLY tasks with explicit deadlines)
   const alerts = useMemo(() => {
     const open = tasks.filter(
-      (t) => t.status !== "COMPLETED" && t.status !== "CANCELED"
+      (t) => t.status !== "COMPLETED" && t.status !== "CANCELED" && hasTaskDeadline(t)
     );
     const overdue = open.filter((t) =>
       isTaskOverdue(t.current_due_date || t.original_due_date, t.status)
@@ -202,7 +201,8 @@ export function GlobalHeader({ onOpenMobileMenu }: GlobalHeaderProps) {
           item_type: t?.item_type || "task",
           category: t?.category || "Operações & Demandas",
           priority: t?.priority || "P3",
-          due_date: triageJson?.calculated_due_date || undefined,
+          has_due_date: Boolean(t?.extracted_due_date_iso),
+          due_date: t?.extracted_due_date_iso || "",
           scheduled_start: t?.extracted_due_date_iso || null,
           scheduled_end: t?.extracted_end_date_iso || null,
           meet_link: t?.extracted_meet_link || null,

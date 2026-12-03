@@ -75,6 +75,7 @@ import {
   getTaskReminderDate,
   getTaskScheduleDate,
   getTaskScheduleEnd,
+  hasTaskDeadline,
   hasScheduledTimeRange,
   isTaskScheduledForDay,
   isTaskAllDay,
@@ -659,8 +660,13 @@ export function CentralQuadrant({
 
   // Change deadline / scheduled start directly in details (preserves event duration if scheduled_end exists)
   const handleChangeDetailDueDate = async (newDueDateIso: string) => {
-    if (!selectedTask || !onUpdateTaskFields || !newDueDateIso) return;
+    if (!selectedTask || !onUpdateTaskFields) return;
+    if (!newDueDateIso || !newDueDateIso.trim()) {
+      await handleClearDetailDueDate();
+      return;
+    }
     const patch: Partial<Task> = {
+      has_due_date: true,
       current_due_date: newDueDateIso,
       scheduled_start: newDueDateIso,
     };
@@ -675,6 +681,19 @@ export function CentralQuadrant({
     }
 
     await onUpdateTaskFields(selectedTask.id, patch);
+  };
+
+  const handleClearDetailDueDate = async () => {
+    if (!selectedTask || !onUpdateTaskFields) return;
+    await onUpdateTaskFields(selectedTask.id, {
+      has_due_date: false,
+      original_due_date: "",
+      current_due_date: "",
+      scheduled_start: null,
+      scheduled_end: null,
+      reminder_enabled: false,
+      reminder_minutes_before: null,
+    });
   };
 
   const handleChangeDetailEndDate = async (newEndIso: string) => {
@@ -1787,14 +1806,22 @@ export function CentralQuadrant({
                     <span className="flex items-center gap-1.5 truncate">
                       <Clock className="w-3.5 h-3.5 text-[#7455AD] shrink-0" />
                       <span className="truncate tabular-nums">
-                        {format(parseISO(getTaskScheduleDate(selectedTask)), "dd/MM/yy", { locale: ptBR })}
-                        {(hasScheduledTimeRange(selectedTask) || !isTaskAllDay(selectedTask))
-                          ? ` • ${formatTaskTimeRange(selectedTask)}`
-                          : ""}
+                        {hasTaskDeadline(selectedTask) && getTaskScheduleDate(selectedTask) ? (
+                          <>
+                            {format(parseISO(getTaskScheduleDate(selectedTask)), "dd/MM/yy", { locale: ptBR })}
+                            {(hasScheduledTimeRange(selectedTask) || !isTaskAllDay(selectedTask))
+                              ? ` • ${formatTaskTimeRange(selectedTask)}`
+                              : ""}
+                          </>
+                        ) : (
+                          <span className="text-[#756B80] dark:text-[#B6A9C3] font-sans">
+                            Sem prazo definido
+                          </span>
+                        )}
                       </span>
                     </span>
                     <div className="flex items-center gap-1 shrink-0">
-                      {selectedTask.reminder_enabled && (
+                      {selectedTask.reminder_enabled && hasTaskDeadline(selectedTask) && (
                         <Bell className="w-3 h-3 text-[#7455AD]" />
                       )}
                       {selectedTask.meet_link && (
@@ -1827,6 +1854,16 @@ export function CentralQuadrant({
                           </button>
                         ))}
                       </div>
+
+                      {hasTaskDeadline(selectedTask) && (
+                        <button
+                          type="button"
+                          onClick={handleClearDetailDueDate}
+                          className="w-full px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-rose-500/10 hover:bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/25 transition-colors cursor-pointer"
+                        >
+                          Remover prazo (tirar do Google Agenda)
+                        </button>
+                      )}
 
                       <ScheduleReminderFields
                         valueFormat="iso"
@@ -2361,20 +2398,26 @@ export function CentralQuadrant({
                 <div className="flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
                   <Clock className="w-4 h-4 text-slate-400 shrink-0" />
                   <span>
-                    <span className="sm:hidden">
-                      {(() => {
-                        const d = parseISO(getTaskScheduleDate(previewTask));
-                        return `${SHORT_WEEKDAYS[d.getDay()]}, ${format(d, "d 'de' MMM", {
-                          locale: ptBR,
-                        })} • ${formatTaskTimeRange(previewTask)}`;
-                      })()}
-                    </span>
-                    <span className="hidden sm:inline">
-                      {format(parseISO(getTaskScheduleDate(previewTask)), "EEEE, d 'de' MMMM", {
-                        locale: ptBR,
-                      })}{" "}
-                      • {formatTaskTimeRange(previewTask)}
-                    </span>
+                    {hasTaskDeadline(previewTask) && getTaskScheduleDate(previewTask) ? (
+                      <>
+                        <span className="sm:hidden">
+                          {(() => {
+                            const d = parseISO(getTaskScheduleDate(previewTask));
+                            return `${SHORT_WEEKDAYS[d.getDay()]}, ${format(d, "d 'de' MMM", {
+                              locale: ptBR,
+                            })} • ${formatTaskTimeRange(previewTask)}`;
+                          })()}
+                        </span>
+                        <span className="hidden sm:inline">
+                          {format(parseISO(getTaskScheduleDate(previewTask)), "EEEE, d 'de' MMMM", {
+                            locale: ptBR,
+                          })}{" "}
+                          • {formatTaskTimeRange(previewTask)}
+                        </span>
+                      </>
+                    ) : (
+                      <span>Sem prazo definido</span>
+                    )}
                   </span>
                 </div>
                 {previewTask.reminder_enabled && (

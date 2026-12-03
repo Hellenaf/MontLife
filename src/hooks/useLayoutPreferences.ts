@@ -20,10 +20,10 @@ export interface OverviewShortcut {
 }
 
 export const DEFAULT_OVERVIEW_SHORTCUTS: OverviewShortcut[] = [
-  { id: "sc-meu-dia", label: "Planejar Meu Dia", href: "/meu-dia", description: "Prioridades e agenda de hoje" },
   { id: "sc-demandas", label: "Demandas Ativas", href: "/demandas", description: "Lista + detalhes lado a lado" },
   { id: "sc-agenda", label: "Agenda & Meet", href: "/agenda", description: "Calendário e compromissos" },
   { id: "sc-anotacoes", label: "Nova Anotação", href: "/anotacoes", description: "Captura livre com IA" },
+  { id: "sc-ia", label: "Assistente IA", href: "/assistente-ia", description: "Chat Gemini com seus dados" },
 ];
 
 export interface LayoutPreferences {
@@ -71,7 +71,12 @@ export function useLayoutPreferences() {
           },
           overviewShortcuts:
             Array.isArray(parsed.overviewShortcuts) && parsed.overviewShortcuts.length > 0
-              ? parsed.overviewShortcuts
+              ? (() => {
+                  const cleaned = parsed.overviewShortcuts.filter(
+                    (s: OverviewShortcut) => s?.href !== "/meu-dia" && s?.id !== "sc-meu-dia"
+                  );
+                  return cleaned.length > 0 ? cleaned : DEFAULT_OVERVIEW_SHORTCUTS;
+                })()
               : DEFAULT_OVERVIEW_SHORTCUTS,
         });
       }

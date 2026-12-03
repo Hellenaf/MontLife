@@ -3,6 +3,7 @@ import { getSessionUser } from "@/lib/session";
 import { getTasksFromDb } from "@/services/taskService";
 import { getNotesFromDb } from "@/services/noteService";
 import { chatWithWorkspaceAI, WorkspaceChatMessage } from "@/services/geminiService";
+import { runWithAiUsageContext } from "@/lib/aiUsageContext";
 
 const chatRateLimits = new Map<string, number[]>();
 
@@ -69,22 +70,26 @@ export async function POST(req: NextRequest) {
       getNotesFromDb(userId),
     ]);
 
-    const result = await chatWithWorkspaceAI({
-      message,
-      history,
-      tasks,
-      notes: notes
-        .filter((n) => !n.archived)
-        .map((n) => ({
-          id: n.id,
-          title: n.title,
-          content: n.content,
-          pinned: n.pinned,
-          tags: n.tags,
-        })),
-      style,
-      mode,
-    });
+    const result = await runWithAiUsageContext(
+      { userId, feature: mode === "wiki_guide" ? "wiki_guide" : "chat" },
+      () =>
+        chatWithWorkspaceAI({
+          message,
+          history,
+          tasks,
+          notes: notes
+            .filter((n) => !n.archived)
+            .map((n) => ({
+              id: n.id,
+              title: n.title,
+              content: n.content,
+              pinned: n.pinned,
+              tags: n.tags,
+            })),
+          style,
+          mode,
+        })
+    );
 
     return NextResponse.json({
       success: true,

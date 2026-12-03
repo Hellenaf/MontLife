@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useMemo, useEffect, useRef } from "react";
+import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import Link from "next/link";
 import {
   Sparkles,
   Send,
@@ -17,6 +18,7 @@ import {
   Layers,
   AlertCircle,
   Lightbulb,
+  Cpu,
 } from "lucide-react";
 import {
   useWorkspace,
@@ -110,7 +112,32 @@ export function AiAssistantWorkspace() {
   const [isSending, setIsSending] = useState(false);
   const [isCategorizing, setIsCategorizing] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [tokenStats, setTokenStats] = useState<{
+    total: number;
+    month: number;
+    today: number;
+  } | null>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
+
+  const loadTokenStats = useCallback(async () => {
+    try {
+      const res = await fetch("/api/ai/usage", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && data.usage) {
+          setTokenStats({
+            total: data.usage.totals?.total_tokens || 0,
+            month: data.usage.current_month?.total_tokens || 0,
+            today: data.usage.today?.total_tokens || 0,
+          });
+        }
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    loadTokenStats();
+  }, [loadTokenStats]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -203,6 +230,7 @@ export function AiAssistantWorkspace() {
         aiSource: data?.ai_source,
       };
       persistMessages([...nextWithUser, assistantMsg]);
+      void loadTokenStats();
     } catch {
       persistMessages([
         ...nextWithUser,
@@ -319,6 +347,23 @@ export function AiAssistantWorkspace() {
                 {scopedOpenCount} demandas abertas • {scopedNotesCount} notas
               </p>
             </div>
+
+            <Link
+              href="/configuracoes?tab=preferencias#consumo-tokens"
+              className="block p-3 rounded-[10px] bg-surface border border-line hover:border-brand text-[11px] space-y-1 transition-colors"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-ink inline-flex items-center gap-1.5">
+                  <Cpu className="w-3.5 h-3.5 text-brand" />
+                  Consumo de tokens
+                </span>
+                <span className="text-[10px] font-semibold text-brand">Detalhes →</span>
+              </div>
+              <p className="font-mono text-ink-muted">
+                Mês: <strong className="text-ink">{new Intl.NumberFormat("pt-BR").format(tokenStats?.month || 0)}</strong> • Hoje:{" "}
+                <strong className="text-brand">{new Intl.NumberFormat("pt-BR").format(tokenStats?.today || 0)}</strong>
+              </p>
+            </Link>
           </div>
         </aside>
       )}
@@ -352,6 +397,16 @@ export function AiAssistantWorkspace() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <Link
+              href="/configuracoes?tab=preferencias#consumo-tokens"
+              title="Ver consumo detalhado de tokens Gemini nas Configurações"
+              className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[8px] bg-surface hover:bg-lavender-soft border border-line text-[11px] font-mono text-ink-muted hover:text-brand transition-colors"
+            >
+              <Cpu className="w-3.5 h-3.5 text-brand" />
+              <span>
+                {new Intl.NumberFormat("pt-BR").format(tokenStats?.total || 0)} tok
+              </span>
+            </Link>
             <select
               value={style}
               onChange={(e) => {

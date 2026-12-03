@@ -28,8 +28,8 @@ import { useTheme } from "@/context/ThemeContext";
 const NAV_TO_ROUTE: Record<string, string> = {
   inicio: "/",
   visao: "/",
-  hoje: "/meu-dia",
-  "meu-dia": "/meu-dia",
+  hoje: "/",
+  "meu-dia": "/",
   tarefas: "/demandas",
   demandas: "/demandas",
   kanban: "/kanban",

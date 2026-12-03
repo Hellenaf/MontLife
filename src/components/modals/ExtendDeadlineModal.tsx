@@ -25,26 +25,30 @@ export function ExtendDeadlineModal({
 
   if (!isOpen || !task) return null;
 
-  let currentDueFormatted = task.current_due_date;
-  try {
-    currentDueFormatted = format(
-      parseISO(task.current_due_date),
-      "dd/MM/yyyy 'às' HH:mm",
-      { locale: ptBR }
-    );
-  } catch {
-    // fallback
+  let currentDueFormatted = task.current_due_date || "Sem prazo definido";
+  if (task.current_due_date) {
+    try {
+      currentDueFormatted = format(
+        parseISO(task.current_due_date),
+        "dd/MM/yyyy 'às' HH:mm",
+        { locale: ptBR }
+      );
+    } catch {
+      // fallback
+    }
   }
 
-  let originalDueFormatted = task.original_due_date;
-  try {
-    originalDueFormatted = format(
-      parseISO(task.original_due_date),
-      "dd/MM/yyyy 'às' HH:mm",
-      { locale: ptBR }
-    );
-  } catch {
-    // fallback
+  let originalDueFormatted = task.original_due_date || "Sem prazo definido";
+  if (task.original_due_date) {
+    try {
+      originalDueFormatted = format(
+        parseISO(task.original_due_date),
+        "dd/MM/yyyy 'às' HH:mm",
+        { locale: ptBR }
+      );
+    } catch {
+      // fallback
+    }
   }
 
   const handleSubmit = async (e: React.FormEvent) => {

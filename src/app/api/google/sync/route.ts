@@ -9,6 +9,7 @@ import {
   HELLEN_MASTER_ID,
 } from "@/services/taskService";
 import { fetchAllGoogleTasksFromAccount } from "@/services/googleService";
+import { syncTaskCalendarForUser } from "@/services/calendarSyncService";
 import { stripGoogleTaskPrefix } from "@/lib/sla";
 import { getSessionUser } from "@/lib/session";
 import { Task } from "@/types";
@@ -54,7 +55,8 @@ export async function POST(req: NextRequest) {
               const isWork = (acc.email || "").includes("notredame") || (acc.label || "").toLowerCase().includes("trab");
               const isCompleted = item.status === "completed";
               const taskDate = item.updated || item.completed || item.due || new Date().toISOString();
-              const dueDate = item.due || taskDate;
+              const hasDue = Boolean(item.due && item.due.trim());
+              const dueDate = hasDue ? item.due! : "";
 
               const newTask: Task = {
                 id: `gt-imported-${item.id}`,
@@ -73,6 +75,7 @@ export async function POST(req: NextRequest) {
                 created_at: taskDate,
                 started_at: null,
                 completed_at: isCompleted ? (item.completed || taskDate) : null,
+                has_due_date: hasDue,
                 original_due_date: dueDate,
                 current_due_date: dueDate,
                 extension_count: 0,
@@ -110,6 +113,14 @@ export async function POST(req: NextRequest) {
     }
 
     const finalTasks = await getTasksFromDb(targetUserId);
+
+    // Ensure completed tasks with linked Google Calendar events are silenced/inactive
+    const completedWithEvent = finalTasks
+      .filter((t) => t.status === "COMPLETED" && Boolean(t.google_calendar_event_id))
+      .slice(0, 15);
+    for (const completedTask of completedWithEvent) {
+      await syncTaskCalendarForUser(completedTask, targetUserId);
+    }
 
     return NextResponse.json({
       success: true,

@@ -335,8 +335,43 @@ export async function syncTaskToGoogle(
 }
 
 /**
- * Unidirectional sync: pushes a MontLife task/event TO Google Calendar
- * Does NOT pull external Google Calendar events into MontLife.
+ * Deletes a single event from Google Calendar (best-effort).
+ */
+export async function deleteGoogleCalendarEvent(
+  eventId: string,
+  tokens?: { access_token?: string; refresh_token?: string }
+): Promise<boolean> {
+  if (!eventId || (!tokens?.refresh_token && !tokens?.access_token)) {
+    return false;
+  }
+  try {
+    const oauth2Client = getOAuth2Client();
+    oauth2Client.setCredentials(tokens);
+    const calendarApi = google.calendar({ version: "v3", auth: oauth2Client });
+    await calendarApi.events.delete({
+      calendarId: "primary",
+      eventId,
+    });
+    return true;
+  } catch (err) {
+    console.warn("Failed to delete Google Calendar event:", err);
+    return false;
+  }
+}
+
+/**
+ * Unidirectional sync: pushes a MontLife task/event TO Google Calendar.
+ *
+ * Strict rules:
+ * 1. ONLY tasks with an explicit deadline/schedule are pushed to Google Calendar.
+ *    If a task has no deadline, any previously synced event is removed.
+ * 2. When a task is COMPLETED (even before its deadline), its Google Calendar event
+ *    is marked INACTIVE (prefix "[Concluída]", muted Graphite colorId "8",
+ *    transparency "transparent" [Free], and ALL reminders silenced:
+ *    reminders: { useDefault: false, overrides: [] }) so the user is NEVER notified
+ *    when the due date arrives.
+ * 3. When a task is CANCELED, its Google Calendar event is deleted.
+ * 4. When reopened while still having a deadline, the event is reactivated.
  */
 export async function syncTaskToGoogleCalendar(
   task: Task,
@@ -346,18 +381,34 @@ export async function syncTaskToGoogleCalendar(
     return task.google_calendar_event_id || null;
   }
 
-  const startRef = task.scheduled_start || task.current_due_date;
-  if (!startRef) {
-    return task.google_calendar_event_id || null;
-  }
+  const startRef =
+    (task.scheduled_start && task.scheduled_start.trim()) ||
+    (task.current_due_date && task.current_due_date.trim()) ||
+    "";
+  const hasDeadline = task.has_due_date !== false && Boolean(startRef);
 
   try {
     const oauth2Client = getOAuth2Client();
     oauth2Client.setCredentials(tokens);
     const calendarApi = google.calendar({ version: "v3", auth: oauth2Client });
 
+    // Rule 1 & 3: No deadline OR Canceled -> remove any existing Google Calendar event and never create one
+    if (!hasDeadline || task.status === "CANCELED") {
+      if (task.google_calendar_event_id) {
+        await calendarApi.events
+          .delete({
+            calendarId: "primary",
+            eventId: task.google_calendar_event_id,
+          })
+          .catch(() => {});
+      }
+      return null;
+    }
+
     const startDate = new Date(startRef);
-    if (isNaN(startDate.getTime())) return null;
+    if (isNaN(startDate.getTime())) {
+      return task.google_calendar_event_id || null;
+    }
 
     const explicitEnd = task.scheduled_end ? new Date(task.scheduled_end) : null;
     const endDate =
@@ -365,6 +416,40 @@ export async function syncTaskToGoogleCalendar(
         ? explicitEnd
         : new Date(startDate.getTime() + 60 * 60 * 1000);
 
+    const cleanTitle = (task.title || "")
+      .replace(/^\[(MontLife|Concluída)\]\s*/i, "")
+      .trim();
+
+    // Rule 2: Completed -> deactivate existing event & silence ALL reminders (do not create if never existed)
+    if (task.status === "COMPLETED") {
+      if (!task.google_calendar_event_id) {
+        return null;
+      }
+
+      const completedDateStr = task.completed_at
+        ? new Date(task.completed_at).toLocaleString("pt-BR")
+        : new Date().toLocaleString("pt-BR");
+
+      const inactiveResource: Record<string, any> = {
+        summary: `[Concluída] ${cleanTitle}`,
+        description: `${task.description || ""}\n\n---\nDemanda concluída em ${completedDateStr} no MontLife.\nEvento inativo (notificações e lembretes desativados automaticamente).`,
+        colorId: "8", // Graphite (inactive / completed look in Google Calendar)
+        transparency: "transparent", // Free — does not block time
+        reminders: {
+          useDefault: false,
+          overrides: [], // Silences ALL default and custom Google Calendar alerts
+        },
+      };
+
+      const res = await calendarApi.events.patch({
+        calendarId: "primary",
+        eventId: task.google_calendar_event_id,
+        requestBody: inactiveResource,
+      });
+      return res.data.id || task.google_calendar_event_id;
+    }
+
+    // Rule 4: Active demand WITH deadline -> active event with proper reminders
     const remindersConfig =
       task.reminder_enabled === false
         ? { useDefault: false, overrides: [] }
@@ -382,29 +467,30 @@ export async function syncTaskToGoogleCalendar(
               },
             ],
           }
-        : undefined;
+        : { useDefault: true };
+
+    const priorityColorId =
+      task.priority === "P1"
+        ? "11" // Tomato
+        : task.priority === "P2"
+        ? "6" // Tangerine
+        : "3"; // Grape (brand lavender/purple)
+
+    const meetBlock = task.meet_link ? `\nGoogle Meet: ${task.meet_link}` : "";
 
     const eventResource: Record<string, any> = {
-      summary: `[MontLife] ${task.title}`,
-      description: `${task.description || ""}\n\nCategoria: ${task.category}\nPrioridade: ${task.priority}\nStatus: ${task.status}`,
+      summary: `[MontLife] ${cleanTitle}`,
+      description: `${task.description || ""}${meetBlock}\n\nCategoria: ${task.category}\nPrioridade: ${task.priority}\nStatus: ${task.status}`,
+      colorId: priorityColorId,
+      transparency: "opaque",
       start: {
         dateTime: startDate.toISOString(),
       },
       end: {
         dateTime: endDate.toISOString(),
       },
-      ...(remindersConfig ? { reminders: remindersConfig } : {}),
+      reminders: remindersConfig,
     };
-
-    if (task.status === "CANCELED") {
-      if (task.google_calendar_event_id) {
-        await calendarApi.events.delete({
-          calendarId: "primary",
-          eventId: task.google_calendar_event_id,
-        }).catch(() => { });
-      }
-      return null;
-    }
 
     if (task.google_calendar_event_id) {
       const res = await calendarApi.events.patch({
@@ -421,7 +507,7 @@ export async function syncTaskToGoogleCalendar(
       return res.data.id || null;
     }
   } catch (err) {
-    console.error("Failed to push task to Google Calendar:", err);
+    console.error("Failed to sync task to Google Calendar:", err);
     return task.google_calendar_event_id || null;
   }
 }

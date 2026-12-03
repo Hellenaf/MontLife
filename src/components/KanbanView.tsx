@@ -34,6 +34,7 @@ import {
   formatReminderLeadTime,
   formatTaskTimeRange,
   getTaskScheduleDate,
+  hasTaskDeadline,
   hasScheduledTimeRange,
   isTaskAllDay,
 } from "@/lib/taskSchedule";
@@ -401,6 +402,13 @@ export function KanbanView({
   };
 
   const renderDueDateBadge = (task: Task) => {
+    if (!hasTaskDeadline(task)) {
+      return (
+        <span className="flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border bg-[#F2ECE2] dark:bg-[#2C2637] text-[#756B80] dark:text-[#B6A9C3] border-[#E4DCE4] dark:border-[#44394F]">
+          Sem prazo
+        </span>
+      );
+    }
     const dueDateIso = getTaskScheduleDate(task);
     if (!dueDateIso) return null;
     try {

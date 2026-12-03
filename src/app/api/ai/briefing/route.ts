@@ -3,6 +3,7 @@ import { getSessionUser } from "@/lib/session";
 import { getTasksFromDb } from "@/services/taskService";
 import { getNotesFromDb } from "@/services/noteService";
 import { generateDailyBriefingWithAI } from "@/services/geminiService";
+import { runWithAiUsageContext } from "@/lib/aiUsageContext";
 
 async function handleBriefing(req: NextRequest) {
   try {
@@ -18,7 +19,10 @@ async function handleBriefing(req: NextRequest) {
     ]);
 
     const pinnedNotesCount = notes.filter((n) => Boolean(n.pinned) && !n.archived).length;
-    const briefing = await generateDailyBriefingWithAI(tasks, pinnedNotesCount);
+    const briefing = await runWithAiUsageContext(
+      { userId, feature: "briefing" },
+      () => generateDailyBriefingWithAI(tasks, pinnedNotesCount)
+    );
 
     return NextResponse.json({ success: true, briefing });
   } catch (error) {

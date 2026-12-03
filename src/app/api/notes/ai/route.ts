@@ -5,6 +5,7 @@ import {
   extractTasksFromNoteWithAI,
   organizeNoteWithAI,
 } from "@/services/geminiService";
+import { runWithAiUsageContext } from "@/lib/aiUsageContext";
 import { NoteOrganizeMode } from "@/types";
 
 const noteAiRateLimits = new Map<string, number[]>();
@@ -58,7 +59,9 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      const result = await batchOrganizeNotesWithAI(notesList);
+      const result = await runWithAiUsageContext({ userId, feature: "notes" }, () =>
+        batchOrganizeNotesWithAI(notesList)
+      );
       return NextResponse.json({ success: true, ...result });
     }
 
@@ -77,24 +80,28 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "extract_tasks") {
-      const result = await extractTasksFromNoteWithAI({
-        title,
-        content,
-        checklist,
-        category,
-        accountType,
-      });
+      const result = await runWithAiUsageContext({ userId, feature: "notes" }, () =>
+        extractTasksFromNoteWithAI({
+          title,
+          content,
+          checklist,
+          category,
+          accountType,
+        })
+      );
       return NextResponse.json({ success: true, ...result });
     }
 
     if (action === "organize") {
-      const result = await organizeNoteWithAI({
-        title,
-        content,
-        checklist,
-        category,
-        mode,
-      });
+      const result = await runWithAiUsageContext({ userId, feature: "notes" }, () =>
+        organizeNoteWithAI({
+          title,
+          content,
+          checklist,
+          category,
+          mode,
+        })
+      );
       return NextResponse.json({ success: true, ...result });
     }
 

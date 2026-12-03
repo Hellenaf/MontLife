@@ -40,6 +40,7 @@ import { EmptyState, ConfirmDialog } from "@/components/ui/WorkspacePrimitives";
 import { isTaskOverdue } from "@/lib/sla";
 import {
   getTaskScheduleDate,
+  hasTaskDeadline,
   formatTaskTimeRange,
   isTaskScheduledForDay,
 } from "@/lib/taskSchedule";
@@ -171,9 +172,15 @@ export function TaskListPanel({
           new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
         );
       }
-      const dueA = new Date(getTaskScheduleDate(a) || 0).getTime();
-      const dueB = new Date(getTaskScheduleDate(b) || 0).getTime();
-      if (dueA !== dueB) return dueA - dueB;
+      const aHas = hasTaskDeadline(a);
+      const bHas = hasTaskDeadline(b);
+      if (aHas && !bHas) return -1;
+      if (!aHas && bHas) return 1;
+      if (aHas && bHas) {
+        const dueA = new Date(getTaskScheduleDate(a) || 0).getTime();
+        const dueB = new Date(getTaskScheduleDate(b) || 0).getTime();
+        if (dueA !== dueB) return dueA - dueB;
+      }
       return (PRIORITY_WEIGHT[a.priority] || 4) - (PRIORITY_WEIGHT[b.priority] || 4);
     });
   }, [
@@ -613,14 +620,17 @@ export function TaskListPanel({
                         const isSelected = task.id === selectedTaskId;
                         const isDone = task.status === "COMPLETED";
                         const isCanceled = task.status === "CANCELED";
-                        const overdue = isTaskOverdue(
-                          task.current_due_date || task.original_due_date,
-                          task.status
-                        );
-                        const schedIso = getTaskScheduleDate(task);
-                        const timeRange = formatTaskTimeRange(task);
-                        let dueLabel = "";
-                        if (schedIso) {
+                        const hasDue = hasTaskDeadline(task);
+                        const overdue =
+                          hasDue &&
+                          isTaskOverdue(
+                            task.current_due_date || task.original_due_date,
+                            task.status
+                          );
+                        const schedIso = hasDue ? getTaskScheduleDate(task) : "";
+                        const timeRange = hasDue ? formatTaskTimeRange(task) : "";
+                        let dueLabel = "Sem prazo";
+                        if (hasDue && schedIso) {
                           try {
                             const parsed = parseISO(schedIso);
                             dueLabel = isToday(parsed)

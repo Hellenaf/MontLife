@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { generateExecutiveSummary } from "@/services/geminiService";
 import { getSessionUser } from "@/lib/session";
+import { runWithAiUsageContext } from "@/lib/aiUsageContext";
 import { Task, AccountType } from "@/types";
 
 export async function POST(req: NextRequest) {
@@ -19,10 +20,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const summary = await generateExecutiveSummary(
-      tasks as Task[],
-      period_label || "Período Selecionado",
-      (account_type as AccountType) || "work"
+    const summary = await runWithAiUsageContext(
+      { userId: session.userId, feature: "report_summary" },
+      () =>
+        generateExecutiveSummary(
+          tasks as Task[],
+          period_label || "Período Selecionado",
+          (account_type as AccountType) || "work"
+        )
     );
 
     return NextResponse.json({ success: true, summary });

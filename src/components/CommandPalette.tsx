@@ -6,7 +6,6 @@ import {
   Search,
   Sparkles,
   LayoutDashboard,
-  Sunrise,
   CheckSquare,
   Kanban,
   Calendar,
@@ -212,10 +211,9 @@ export function CommandPalette({
       }
     }
 
-    // Navigation items (all 10 modules)
+    // Navigation items (all 9 modules)
     const navList: { id: string; title: string; subtitle: string; icon: React.ReactNode }[] = [
-      { id: "visao", title: "Visão geral", subtitle: "Central de acesso e resumo", icon: <LayoutDashboard className="w-4 h-4" /> },
-      { id: "meu-dia", title: "Meu dia", subtitle: "Planejamento e prioridades diárias", icon: <Sunrise className="w-4 h-4" /> },
+      { id: "visao", title: "Visão geral", subtitle: "Início, prioridades do dia e compromissos", icon: <LayoutDashboard className="w-4 h-4" /> },
       { id: "demandas", title: "Demandas", subtitle: "Gestão operacional Master-Detail", icon: <CheckSquare className="w-4 h-4" /> },
       { id: "kanban", title: "Kanban", subtitle: "Quadro visual por status", icon: <Kanban className="w-4 h-4" /> },
       { id: "agenda", title: "Agenda", subtitle: "Calendário mensal, semanal e diário", icon: <Calendar className="w-4 h-4" /> },

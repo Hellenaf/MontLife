@@ -16,6 +16,8 @@ import {
 } from "@/types";
 import { aiCache } from "@/lib/aiCache";
 import { normalizeCategory, STANDARD_CATEGORIES } from "@/lib/categories";
+import { getAiUsageContext } from "@/lib/aiUsageContext";
+import { recordAiTokenUsage } from "@/services/aiUsageService";
 
 const SYSTEM_PROMPT = `Você é o assistente executivo e arquiteto de demandas sênior do MontLife.
 Sua missão é REESCREVER e ESTRUTURAR qualquer entrada em linguagem natural (áudios transcritos, mensagens informais de WhatsApp/Teams, rascunhos confusos ou relatos longos) em uma demanda objetiva, direta ao ponto, com título apropriado e sub-tarefas práticas de execução.
@@ -983,6 +985,38 @@ function extractJsonObject(raw: string): string | null {
   return null;
 }
 
+function trackGeminiResponseUsage(
+  response: any,
+  modelName: string,
+  contents: string,
+  respText: string
+) {
+  try {
+    const ctx = getAiUsageContext();
+    if (!ctx?.userId) return;
+    const meta = response?.usageMetadata;
+    const promptTokens =
+      Number(meta?.promptTokenCount) || Math.ceil((contents || "").length / 4);
+    const candidatesTokens =
+      Number(meta?.candidatesTokenCount) || Math.ceil((respText || "").length / 4);
+    const thoughtsTokens = Number(meta?.thoughtsTokenCount) || 0;
+    const outputTokens = candidatesTokens + thoughtsTokens;
+    const totalTokens =
+      Number(meta?.totalTokenCount) || promptTokens + outputTokens;
+
+    void recordAiTokenUsage({
+      userId: ctx.userId,
+      feature: ctx.feature,
+      model: modelName,
+      promptTokens,
+      outputTokens,
+      totalTokens,
+    });
+  } catch {
+    // Non-blocking telemetry
+  }
+}
+
 async function generateWithActiveGeminiModels(
   ai: GoogleGenAI,
   contents: string,
@@ -1001,6 +1035,7 @@ async function generateWithActiveGeminiModels(
       const respText = extractRawText(response).trim();
       if (respText) {
         cachedWorkingModel = modelName;
+        trackGeminiResponseUsage(response, modelName, contents, respText);
         return { text: respText, modelUsed: modelName };
       }
     } catch (modelErr: any) {
@@ -1025,6 +1060,7 @@ async function generateWithActiveGeminiModels(
       const respText = extractRawText(response).trim();
       if (respText) {
         cachedWorkingModel = modelName;
+        trackGeminiResponseUsage(response, modelName, contents, respText);
         return { text: respText, modelUsed: modelName };
       }
     } catch (modelErr: any) {

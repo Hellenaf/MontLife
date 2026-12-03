@@ -72,21 +72,40 @@ export function formatGoogleTaskTitle(title: string, status: TaskStatus): string
 /**
  * Checks if a task is overdue relative to now
  */
-export function isTaskOverdue(dueDateIso: string, status: TaskStatus): boolean {
+export function isTaskOverdue(
+  dueDateIso: string | null | undefined,
+  status: TaskStatus
+): boolean {
   if (status === "COMPLETED" || status === "CANCELED") return false;
-  return isAfter(new Date(), parseISO(dueDateIso));
+  if (!dueDateIso || typeof dueDateIso !== "string" || !dueDateIso.trim()) return false;
+  try {
+    const parsed = parseISO(dueDateIso);
+    if (isNaN(parsed.getTime())) return false;
+    return isAfter(new Date(), parsed);
+  } catch {
+    return false;
+  }
 }
 
 /**
- * Checks if task met the original SLA
+ * Checks if task met the original SLA.
+ * Returns null if the task did not have an original deadline.
  */
 export function checkMetOriginalSla(
-  originalDueDateIso: string,
+  originalDueDateIso: string | null | undefined,
   completedAtIso: string | null
-): boolean {
+): boolean | null {
+  if (!originalDueDateIso || typeof originalDueDateIso !== "string" || !originalDueDateIso.trim()) {
+    return null;
+  }
   if (!completedAtIso) return false;
-  const originalDue = parseISO(originalDueDateIso);
-  const completedAt = parseISO(completedAtIso);
-  return !isAfter(completedAt, originalDue);
+  try {
+    const originalDue = parseISO(originalDueDateIso);
+    const completedAt = parseISO(completedAtIso);
+    if (isNaN(originalDue.getTime()) || isNaN(completedAt.getTime())) return null;
+    return !isAfter(completedAt, originalDue);
+  } catch {
+    return null;
+  }
 }
 
