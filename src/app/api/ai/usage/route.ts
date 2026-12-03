@@ -55,6 +55,16 @@ export async function PATCH(req: NextRequest) {
         typeof body.add_prepaid_topup_brl === "number"
           ? body.add_prepaid_topup_brl
           : undefined,
+      topup_date:
+        typeof body.topup_date === "string" ? body.topup_date : undefined,
+      topup_description:
+        typeof body.topup_description === "string"
+          ? body.topup_description
+          : undefined,
+      topup_reference:
+        typeof body.topup_reference === "string"
+          ? body.topup_reference
+          : undefined,
       tier_label:
         typeof body.tier_label === "string" ? body.tier_label : undefined,
     });

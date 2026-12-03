@@ -52,6 +52,15 @@ export interface AiUsageMonthlyPoint {
   cost_brl: number;
 }
 
+export interface AiBillingTransaction {
+  id: string;
+  date: string; // YYYY-MM-DD
+  type: "topup" | "invoice" | "adjustment";
+  description: string;
+  amount_brl: number; // + for top-up, - for billed invoice
+  reference?: string;
+}
+
 export interface AiBillingConfig {
   monthly_budget_brl: number; // ex: 25.00
   usd_to_brl_rate: number; // ex: 5.80
@@ -115,7 +124,9 @@ export interface AiUsageStats {
     estimated_remaining_brl: number;
     estimated_days_remaining: number | null;
     updated_at: string;
+    total_recharged_brl: number;
   };
+  transactions: AiBillingTransaction[];
   error_breakdown: Record<string, number>;
   by_feature: Record<string, AiUsageBucket & { cost_brl: number }>;
   by_model: Record<string, AiModelRateLimitSummary>;
@@ -140,7 +151,9 @@ interface StoredModelPeaks {
 interface StoredAiUsageDoc {
   user_id: string;
   updated_at: string;
+  baseline_seeded_v1?: boolean;
   billing: AiBillingConfig;
+  transactions: AiBillingTransaction[];
   totals: {
     prompt_tokens: number;
     output_tokens: number;
@@ -302,7 +315,9 @@ function createEmptyDoc(userId: string): StoredAiUsageDoc {
   return {
     user_id: userId,
     updated_at: new Date().toISOString(),
+    baseline_seeded_v1: false,
     billing: { ...DEFAULT_BILLING },
+    transactions: [],
     totals: {
       prompt_tokens: 0,
       output_tokens: 0,
@@ -321,6 +336,98 @@ function createEmptyDoc(userId: string): StoredAiUsageDoc {
     monthly_map: {},
     recent_logs: [],
   };
+}
+
+/**
+ * Seeds Hellen's verified initial Google Cloud Billing history (Nov/2026) once:
+ * - 02/11/2026: +R$ 30,00 prepaid top-up (Mastercard •••• 7455)
+ * - 01–30/11/2026: -R$ 22,42 billed Google Cloud usage (Fatura #5763134051; 17.019 in / 13.128 out / 29 reqs)
+ * - Remaining prepaid balance as of 03/12/2026: R$ 7,58
+ * - Monthly budget cap: R$ 25,00 (December starts at R$ 0,00 so live projections stay 100% accurate!)
+ * Strictly isolated to HELLEN_MASTER_ID and runs idempotently only once.
+ */
+function applyHellenInitialBaselineIfNeeded(doc: StoredAiUsageDoc): boolean {
+  if (doc.user_id !== HELLEN_MASTER_ID || doc.baseline_seeded_v1) {
+    return false;
+  }
+
+  const rate = doc.billing.usd_to_brl_rate > 0 ? doc.billing.usd_to_brl_rate : 5.8;
+  const novCostBrl = 22.42;
+  const novCostUsd = Math.round((novCostBrl / rate) * 1_000_000) / 1_000_000;
+
+  doc.baseline_seeded_v1 = true;
+
+  // Set prepaid balance to R$ 7,58 (R$ 30,00 - R$ 22,42) if not manually configured yet
+  if (!doc.billing.prepaid_balance_brl || doc.billing.prepaid_balance_brl <= 0) {
+    doc.billing.prepaid_balance_brl = 7.58;
+    doc.billing.prepaid_balance_updated_at = "2026-12-03T12:00:00.000Z";
+    doc.billing.spent_since_balance_update_usd = 0;
+  }
+  if (!doc.billing.monthly_budget_brl || doc.billing.monthly_budget_brl <= 0) {
+    doc.billing.monthly_budget_brl = 25;
+  }
+
+  // Register verified initial transactions (first top-up + Nov invoice)
+  const initialTxs: AiBillingTransaction[] = [
+    {
+      id: "tx-2026-11-30-invoice",
+      date: "2026-11-30",
+      type: "invoice",
+      description: "Consumo faturado Google Cloud (1 – 30 nov. 2026)",
+      amount_brl: -22.42,
+      reference: "Fatura #5763134051",
+    },
+    {
+      id: "tx-2026-11-02-topup",
+      date: "2026-11-02",
+      type: "topup",
+      description: "Recarga pré-paga inicial (Google Cloud)",
+      amount_brl: 30.0,
+      reference: "Mastercard •••• 7455",
+    },
+  ];
+
+  const existingIds = new Set((doc.transactions || []).map((t) => t.id));
+  for (const tx of initialTxs) {
+    if (!existingIds.has(tx.id)) {
+      doc.transactions.push(tx);
+    }
+  }
+  doc.transactions.sort((a, b) => b.date.localeCompare(a.date));
+
+  // Add Nov/2026 historical month entry (without touching Dec/2026 current month!)
+  if (!doc.monthly_map["2026-11"]) {
+    doc.monthly_map["2026-11"] = {
+      prompt_tokens: 17019,
+      output_tokens: 13128,
+      total_tokens: 30147,
+      requests: 29,
+      errors: 0,
+      cost_usd: novCostUsd,
+    };
+
+    // Add to lifetime accumulated totals
+    doc.totals.prompt_tokens += 17019;
+    doc.totals.output_tokens += 13128;
+    doc.totals.total_tokens += 30147;
+    doc.totals.requests += 29;
+    doc.totals.cost_usd = (doc.totals.cost_usd || 0) + novCostUsd;
+  }
+
+  // Record Nov 5 historical billing spike in daily_map so 90-day chart reflects reality
+  if (!doc.daily_map["2026-11-05"]) {
+    doc.daily_map["2026-11-05"] = {
+      date: "2026-11-05",
+      prompt_tokens: 17019,
+      output_tokens: 13128,
+      total_tokens: 30147,
+      requests: 29,
+      errors: 0,
+      cost_usd: novCostUsd,
+    };
+  }
+
+  return true;
 }
 
 function toPublicStats(doc: StoredAiUsageDoc): AiUsageStats {
@@ -585,7 +692,15 @@ function toPublicStats(doc: StoredAiUsageDoc): AiUsageStats {
       estimated_remaining_brl: estimatedRemainingPrepaidBrl,
       estimated_days_remaining: estimatedDaysRemaining,
       updated_at: billing.prepaid_balance_updated_at || "",
+      total_recharged_brl: roundBrl(
+        (doc.transactions || [])
+          .filter((t) => t.type === "topup" && t.amount_brl > 0)
+          .reduce((sum, t) => sum + t.amount_brl, 0)
+      ),
     },
+    transactions: [...(doc.transactions || [])].sort((a, b) =>
+      b.date.localeCompare(a.date)
+    ),
     error_breakdown: doc.error_breakdown || {},
     by_feature: byFeature,
     by_model: byModel,
@@ -604,16 +719,20 @@ function toPublicStats(doc: StoredAiUsageDoc): AiUsageStats {
 
 async function loadRawDoc(targetUserId: string): Promise<StoredAiUsageDoc> {
   const db = getFirestoreDb();
+  let loaded: StoredAiUsageDoc | null = null;
+
   if (db) {
     try {
       const snap = await db.collection("ai_usage").doc(targetUserId).get();
       if (snap.exists) {
         const data = snap.data() as Partial<StoredAiUsageDoc>;
         const base = createEmptyDoc(targetUserId);
-        return {
+        loaded = {
           ...base,
           ...data,
+          baseline_seeded_v1: Boolean(data.baseline_seeded_v1),
           billing: { ...base.billing, ...(data.billing || {}) },
+          transactions: Array.isArray(data.transactions) ? data.transactions : [],
           totals: { ...base.totals, ...(data.totals || {}) },
           error_breakdown: data.error_breakdown || {},
           by_feature: data.by_feature || {},
@@ -628,7 +747,12 @@ async function loadRawDoc(targetUserId: string): Promise<StoredAiUsageDoc> {
       console.warn("[AiUsage] Failed reading Firestore doc:", err);
     }
   }
-  return memoryUsageStore.get(targetUserId) || createEmptyDoc(targetUserId);
+
+  const doc = loaded || memoryUsageStore.get(targetUserId) || createEmptyDoc(targetUserId);
+  if (applyHellenInitialBaselineIfNeeded(doc)) {
+    await persistRawDoc(doc);
+  }
+  return doc;
 }
 
 async function persistRawDoc(doc: StoredAiUsageDoc): Promise<void> {
@@ -939,6 +1063,9 @@ export async function updateAiBillingConfig(
     usd_to_brl_rate: number;
     prepaid_balance_brl: number;
     add_prepaid_topup_brl: number;
+    topup_date: string;
+    topup_description: string;
+    topup_reference: string;
     tier_label: string;
   }>
 ): Promise<AiUsageStats> {
@@ -966,6 +1093,7 @@ export async function updateAiBillingConfig(
     Number.isFinite(patch.add_prepaid_topup_brl) &&
     patch.add_prepaid_topup_brl > 0
   ) {
+    const topupAmount = Math.round(patch.add_prepaid_topup_brl * 100) / 100;
     const rate = doc.billing.usd_to_brl_rate > 0 ? doc.billing.usd_to_brl_rate : 5.8;
     const currentRem = Math.max(
       0,
@@ -973,18 +1101,49 @@ export async function updateAiBillingConfig(
         (doc.billing.spent_since_balance_update_usd || 0) * rate
     );
     doc.billing.prepaid_balance_brl =
-      Math.round((currentRem + patch.add_prepaid_topup_brl) * 100) / 100;
+      Math.round((currentRem + topupAmount) * 100) / 100;
     doc.billing.spent_since_balance_update_usd = 0;
     doc.billing.prepaid_balance_updated_at = new Date().toISOString();
+
+    const { dateKey } = getSaoPauloDateParts();
+    doc.transactions.unshift({
+      id: `tx-topup-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      date:
+        typeof patch.topup_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(patch.topup_date)
+          ? patch.topup_date
+          : dateKey,
+      type: "topup",
+      description:
+        (typeof patch.topup_description === "string" && patch.topup_description.trim()) ||
+        "Recarga pré-paga (Google Cloud)",
+      amount_brl: topupAmount,
+      ...(typeof patch.topup_reference === "string" && patch.topup_reference.trim()
+        ? { reference: patch.topup_reference.trim() }
+        : {}),
+    });
   } else if (
     typeof patch.prepaid_balance_brl === "number" &&
     Number.isFinite(patch.prepaid_balance_brl) &&
     patch.prepaid_balance_brl >= 0
   ) {
-    doc.billing.prepaid_balance_brl =
-      Math.round(patch.prepaid_balance_brl * 100) / 100;
+    const newBal = Math.round(patch.prepaid_balance_brl * 100) / 100;
+    const prevBal = doc.billing.prepaid_balance_brl || 0;
+    doc.billing.prepaid_balance_brl = newBal;
     doc.billing.spent_since_balance_update_usd = 0;
     doc.billing.prepaid_balance_updated_at = new Date().toISOString();
+
+    if (Math.abs(newBal - prevBal) >= 0.01) {
+      const { dateKey } = getSaoPauloDateParts();
+      doc.transactions.unshift({
+        id: `tx-adj-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        date: dateKey,
+        type: "adjustment",
+        description: `Ajuste manual de saldo pré-pago (novo saldo: R$ ${newBal
+          .toFixed(2)
+          .replace(".", ",")})`,
+        amount_brl: Math.round((newBal - prevBal) * 100) / 100,
+      });
+    }
   }
 
   if (typeof patch.tier_label === "string" && patch.tier_label.trim()) {
@@ -1005,7 +1164,9 @@ export async function resetAiUsageStats(userId: string): Promise<AiUsageStats> {
   const targetUserId = resolveTargetUserId(userId);
   const existing = await loadRawDoc(targetUserId);
   const empty = createEmptyDoc(targetUserId);
-  // Preserve user's billing budget & rate preferences when resetting usage counters
+  // Preserve user's billing budget, rate, baseline flag, and recharge ledger
+  empty.baseline_seeded_v1 = existing.baseline_seeded_v1;
+  empty.transactions = existing.transactions || [];
   empty.billing = {
     ...existing.billing,
     spent_since_balance_update_usd: 0,

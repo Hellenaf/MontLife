@@ -1114,6 +1114,89 @@ export function AiUsageAnalyticsPanel({
         </div>
       </section>
 
+      {/* 6B. HISTÓRICO DE RECARGAS & FATURAS */}
+      <section className="ml-card p-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Wallet className="w-4 h-4 text-brand" />
+            <div>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-ink">
+                Histórico de Recargas & Faturas (Pré-pago)
+              </h3>
+              <p className="text-[11px] text-ink-muted">
+                Total recarregado:{" "}
+                <strong className="font-mono text-ink">
+                  {fmtBrl(prepaid?.total_recharged_brl || 0)}
+                </strong>{" "}
+                • Saldo estimado atual:{" "}
+                <strong className="font-mono text-brand">
+                  {fmtBrl(prepaid?.estimated_remaining_brl || 0)}
+                </strong>
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setIsEditingBilling(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] bg-brand hover:bg-brand-hover text-brand-fg text-xs font-semibold cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Registrar recarga</span>
+          </button>
+        </div>
+
+        {(usage?.transactions?.length || 0) === 0 ? (
+          <p className="text-xs text-ink-muted py-4 text-center bg-sidebar rounded-[10px] border border-line">
+            Nenhuma recarga registrada ainda. Clique em &ldquo;Registrar recarga&rdquo; acima quando adicionar créditos no Google Cloud.
+          </p>
+        ) : (
+          <div className="divide-y divide-line border border-line rounded-[10px] overflow-hidden bg-surface">
+            {usage!.transactions.map((tx) => {
+              const isPositive = tx.amount_brl >= 0;
+              let formattedDate = tx.date;
+              try {
+                formattedDate = format(parseISO(tx.date), "dd/MM/yyyy", {
+                  locale: ptBR,
+                });
+              } catch {}
+              return (
+                <div
+                  key={tx.id}
+                  className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs hover:bg-sidebar transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="font-mono text-[11px] text-ink-muted shrink-0">
+                      {formattedDate}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-semibold text-ink truncate">
+                        {tx.description}
+                      </p>
+                      {tx.reference && (
+                        <p className="text-[10px] font-mono text-ink-muted">
+                          {tx.reference}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <span
+                    className={`font-mono font-bold shrink-0 ${
+                      isPositive
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-rose-600 dark:text-rose-400"
+                    }`}
+                  >
+                    {isPositive ? "+" : ""}
+                    {fmtBrl(tx.amount_brl)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* 7. EXPANDABLE RECENT CALL LOGS */}
       {(usage?.recent_logs?.length || 0) > 0 && (
         <details className="ml-card overflow-hidden">
