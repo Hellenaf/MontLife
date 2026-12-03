@@ -14,14 +14,20 @@ export interface AiUsageLogEntry {
   prompt_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  cost_usd: number;
+  cost_brl: number;
   cached: boolean;
+  status: "success" | "error";
+  error_code?: string;
 }
 
 export interface AiUsageBucket {
   requests: number;
+  errors: number;
   prompt_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  cost_usd: number;
 }
 
 export interface AiUsageDailyPoint {
@@ -30,168 +36,569 @@ export interface AiUsageDailyPoint {
   output_tokens: number;
   total_tokens: number;
   requests: number;
+  errors: number;
+  cost_usd: number;
+  cost_brl: number;
+}
+
+export interface AiUsageMonthlyPoint {
+  month: string; // YYYY-MM
+  prompt_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  requests: number;
+  errors: number;
+  cost_usd: number;
+  cost_brl: number;
+}
+
+export interface AiBillingConfig {
+  monthly_budget_brl: number; // ex: 25.00
+  usd_to_brl_rate: number; // ex: 5.80
+  prepaid_balance_brl: number; // Saldo configurado pelo usuário (ex: 7.58)
+  prepaid_balance_updated_at: string; // ISO timestamp de quando o saldo foi informado
+  spent_since_balance_update_usd: number; // Gasto acumulado desde o ajuste do saldo
+  tier_label: string; // ex: "Nível 1 (Pago)"
+}
+
+export interface AiModelRateLimitSummary {
+  model: string;
+  requests: number;
+  errors: number;
+  prompt_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  cost_brl: number;
+  peak_rpm: number;
+  limit_rpm: number;
+  peak_tpm: number;
+  limit_tpm: number;
+  peak_rpd: number;
+  limit_rpd: number;
 }
 
 export interface AiUsageStats {
   user_id: string;
   updated_at: string;
+  billing: AiBillingConfig;
   totals: {
     prompt_tokens: number;
     output_tokens: number;
     total_tokens: number;
     requests: number;
+    errors: number;
+    success_rate_pct: number;
     cache_hits: number;
     estimated_tokens_saved: number;
+    estimated_savings_brl: number;
+    cost_usd: number;
+    cost_brl: number;
   };
-  today: {
-    date: string;
-    prompt_tokens: number;
-    output_tokens: number;
-    total_tokens: number;
-    requests: number;
+  today: AiUsageDailyPoint;
+  current_month: AiUsageMonthlyPoint & {
+    days_elapsed: number;
+    days_in_month: number;
+    daily_avg_cost_brl: number;
+    daily_avg_tokens: number;
+    projected_month_cost_brl: number;
+    projected_month_tokens: number;
+    budget_used_pct: number;
+    projected_budget_pct: number;
+    remaining_budget_brl: number;
+    avg_cost_per_request_brl: number;
+    estimated_remaining_requests_in_budget: number | null;
   };
-  current_month: {
-    month: string; // YYYY-MM
-    prompt_tokens: number;
-    output_tokens: number;
-    total_tokens: number;
-    requests: number;
+  prepaid: {
+    configured_balance_brl: number;
+    spent_since_update_brl: number;
+    estimated_remaining_brl: number;
+    estimated_days_remaining: number | null;
+    updated_at: string;
   };
-  by_feature: Record<string, AiUsageBucket>;
-  by_model: Record<string, AiUsageBucket>;
-  daily_history: AiUsageDailyPoint[];
-  recent_logs: AiUsageLogEntry[];
+  error_breakdown: Record<string, number>;
+  by_feature: Record<string, AiUsageBucket & { cost_brl: number }>;
+  by_model: Record<string, AiModelRateLimitSummary>;
+  daily_history: AiUsageDailyPoint[]; // last 90 days
+  monthly_history: AiUsageMonthlyPoint[]; // sorted newest first
+  recent_logs: AiUsageLogEntry[]; // last 30 calls
   estimated_cost_usd: number;
+  estimated_cost_brl: number;
+}
+
+interface StoredModelPeaks {
+  peak_rpm: number;
+  peak_tpm: number;
+  peak_rpd: number;
+  last_minute_key?: string;
+  last_minute_reqs?: number;
+  last_minute_tokens?: number;
+  last_day_key?: string;
+  last_day_reqs?: number;
 }
 
 interface StoredAiUsageDoc {
   user_id: string;
   updated_at: string;
-  totals: AiUsageStats["totals"];
+  billing: AiBillingConfig;
+  totals: {
+    prompt_tokens: number;
+    output_tokens: number;
+    total_tokens: number;
+    requests: number;
+    errors: number;
+    cache_hits: number;
+    estimated_tokens_saved: number;
+    cost_usd: number;
+  };
+  error_breakdown: Record<string, number>;
   by_feature: Record<string, AiUsageBucket>;
   by_model: Record<string, AiUsageBucket>;
-  daily_map: Record<string, AiUsageDailyPoint>;
+  model_peaks: Record<string, StoredModelPeaks>;
+  daily_map: Record<
+    string,
+    {
+      date: string;
+      prompt_tokens: number;
+      output_tokens: number;
+      total_tokens: number;
+      requests: number;
+      errors: number;
+      cost_usd: number;
+    }
+  >;
   monthly_map: Record<
     string,
-    { prompt_tokens: number; output_tokens: number; total_tokens: number; requests: number }
+    {
+      prompt_tokens: number;
+      output_tokens: number;
+      total_tokens: number;
+      requests: number;
+      errors: number;
+      cost_usd: number;
+    }
   >;
   recent_logs: AiUsageLogEntry[];
 }
 
 const memoryUsageStore = new Map<string, StoredAiUsageDoc>();
 
+const DEFAULT_BILLING: AiBillingConfig = {
+  monthly_budget_brl: 25,
+  usd_to_brl_rate: 5.8,
+  prepaid_balance_brl: 0,
+  prepaid_balance_updated_at: "",
+  spent_since_balance_update_usd: 0,
+  tier_label: "Nível 1 (Pago)",
+};
+
 function resolveTargetUserId(userId: string): string {
   return isHellenUser(userId) ? HELLEN_MASTER_ID : userId;
 }
 
-function getTodayDateKey(d: Date = new Date()): string {
-  return d.toISOString().slice(0, 10);
+function getSaoPauloDateParts(d: Date = new Date()): {
+  dateKey: string;
+  monthKey: string;
+  minuteKey: string;
+  dayOfMonth: number;
+  daysInMonth: number;
+} {
+  try {
+    const fmtDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Sao_Paulo",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(d);
+    const fmtMin = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "America/Sao_Paulo",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(d);
+    const [yrStr, moStr, dyStr] = fmtDate.split("-");
+    const yr = Number(yrStr);
+    const mo = Number(moStr);
+    const dy = Number(dyStr);
+    const daysInMonth = new Date(yr, mo, 0).getDate();
+    return {
+      dateKey: fmtDate,
+      monthKey: `${yrStr}-${moStr}`,
+      minuteKey: `${fmtDate}T${fmtMin}`,
+      dayOfMonth: Math.max(1, dy),
+      daysInMonth: Math.max(28, daysInMonth),
+    };
+  } catch {
+    const iso = d.toISOString();
+    const yr = d.getUTCFullYear();
+    const mo = d.getUTCMonth() + 1;
+    const dy = d.getUTCDate();
+    return {
+      dateKey: iso.slice(0, 10),
+      monthKey: iso.slice(0, 7),
+      minuteKey: iso.slice(0, 16),
+      dayOfMonth: Math.max(1, dy),
+      daysInMonth: new Date(yr, mo, 0).getDate(),
+    };
+  }
 }
 
-function getMonthKey(d: Date = new Date()): string {
-  return d.toISOString().slice(0, 7);
+/**
+ * Reference USD pricing per 1M tokens (Gemini API Paid Tier 1).
+ */
+export function getModelUnitPricingUsd(modelName: string): {
+  inputPerMillion: number;
+  outputPerMillion: number;
+  limitRpm: number;
+  limitTpm: number;
+  limitRpd: number;
+} {
+  const lower = (modelName || "").toLowerCase();
+  if (lower.includes("lite")) {
+    return {
+      inputPerMillion: 0.1,
+      outputPerMillion: 0.4,
+      limitRpm: 4000,
+      limitTpm: 4_000_000,
+      limitRpd: 150_000,
+    };
+  }
+  if (lower.includes("pro")) {
+    return {
+      inputPerMillion: 1.25,
+      outputPerMillion: 10.0,
+      limitRpm: 150,
+      limitTpm: 2_000_000,
+      limitRpd: 10_000,
+    };
+  }
+  // Gemini Flash (2.5 / 3.x Flash standard tier)
+  return {
+    inputPerMillion: 0.3,
+    outputPerMillion: 2.5,
+    limitRpm: 1000,
+    limitTpm: 2_000_000,
+    limitRpd: 10_000,
+  };
+}
+
+export function calculateCallCostUsd(
+  modelName: string,
+  promptTokens: number,
+  outputTokens: number
+): number {
+  const { inputPerMillion, outputPerMillion } = getModelUnitPricingUsd(modelName);
+  const usd =
+    (Math.max(0, promptTokens) / 1_000_000) * inputPerMillion +
+    (Math.max(0, outputTokens) / 1_000_000) * outputPerMillion;
+  return Math.round(usd * 1_000_000) / 1_000_000;
+}
+
+function roundBrl(val: number): number {
+  return Math.round(val * 10000) / 10000;
 }
 
 function createEmptyDoc(userId: string): StoredAiUsageDoc {
   return {
     user_id: userId,
     updated_at: new Date().toISOString(),
+    billing: { ...DEFAULT_BILLING },
     totals: {
       prompt_tokens: 0,
       output_tokens: 0,
       total_tokens: 0,
       requests: 0,
+      errors: 0,
       cache_hits: 0,
       estimated_tokens_saved: 0,
+      cost_usd: 0,
     },
+    error_breakdown: {},
     by_feature: {},
     by_model: {},
+    model_peaks: {},
     daily_map: {},
     monthly_map: {},
     recent_logs: [],
   };
 }
 
-/**
- * Estimates Gemini API cost in USD from actual token counts per model.
- * Reference public standard-tier pricing (USD per 1M tokens):
- * - gemini-2.5-flash-lite / lite: $0.10 input / $0.40 output
- * - gemini-2.5-flash / flash:     $0.15 input / $0.60 output
- * - gemini-2.5-pro / pro:         $1.25 input / $10.00 output
- */
-export function estimateGeminiCostUsd(
-  byModel: Record<string, AiUsageBucket>
-): number {
-  let usd = 0;
-  for (const [modelName, bucket] of Object.entries(byModel || {})) {
-    const lower = modelName.toLowerCase();
-    let inRate = 0.15;
-    let outRate = 0.6;
-    if (lower.includes("lite")) {
-      inRate = 0.1;
-      outRate = 0.4;
-    } else if (lower.includes("pro")) {
-      inRate = 1.25;
-      outRate = 10.0;
-    }
-    usd +=
-      (bucket.prompt_tokens / 1_000_000) * inRate +
-      (bucket.output_tokens / 1_000_000) * outRate;
-  }
-  return Math.round(usd * 100000) / 100000;
-}
-
 function toPublicStats(doc: StoredAiUsageDoc): AiUsageStats {
-  const todayKey = getTodayDateKey();
-  const monthKey = getMonthKey();
+  const { dateKey: todayKey, monthKey, dayOfMonth, daysInMonth } =
+    getSaoPauloDateParts();
 
-  const todayEntry = doc.daily_map?.[todayKey] || {
+  const billing: AiBillingConfig = {
+    ...DEFAULT_BILLING,
+    ...(doc.billing || {}),
+  };
+  const rate = billing.usd_to_brl_rate > 0 ? billing.usd_to_brl_rate : 5.8;
+
+  // Recompute total USD from by_model if stored cost_usd is 0 but tokens exist (migration from v1)
+  let totalCostUsd = doc.totals.cost_usd || 0;
+  if (totalCostUsd === 0 && doc.totals.total_tokens > 0) {
+    for (const [mName, bucket] of Object.entries(doc.by_model || {})) {
+      totalCostUsd += calculateCallCostUsd(
+        mName,
+        bucket.prompt_tokens || 0,
+        bucket.output_tokens || 0
+      );
+    }
+  }
+  const totalCostBrl = roundBrl(totalCostUsd * rate);
+
+  const rawToday = doc.daily_map?.[todayKey];
+  const todayCostUsd =
+    rawToday?.cost_usd !== undefined
+      ? rawToday.cost_usd
+      : rawToday
+      ? calculateCallCostUsd(
+          "gemini-2.5-flash",
+          rawToday.prompt_tokens,
+          rawToday.output_tokens
+        )
+      : 0;
+
+  const todayPoint: AiUsageDailyPoint = {
     date: todayKey,
-    prompt_tokens: 0,
-    output_tokens: 0,
-    total_tokens: 0,
-    requests: 0,
+    prompt_tokens: rawToday?.prompt_tokens || 0,
+    output_tokens: rawToday?.output_tokens || 0,
+    total_tokens: rawToday?.total_tokens || 0,
+    requests: rawToday?.requests || 0,
+    errors: rawToday?.errors || 0,
+    cost_usd: todayCostUsd,
+    cost_brl: roundBrl(todayCostUsd * rate),
   };
 
-  const monthEntry = doc.monthly_map?.[monthKey] || {
-    prompt_tokens: 0,
-    output_tokens: 0,
-    total_tokens: 0,
-    requests: 0,
-  };
+  const rawMonth = doc.monthly_map?.[monthKey];
+  const monthCostUsd =
+    rawMonth?.cost_usd !== undefined
+      ? rawMonth.cost_usd
+      : rawMonth
+      ? calculateCallCostUsd(
+          "gemini-2.5-flash",
+          rawMonth.prompt_tokens,
+          rawMonth.output_tokens
+        )
+      : 0;
+  const monthCostBrl = roundBrl(monthCostUsd * rate);
+  const monthReqs = rawMonth?.requests || 0;
+  const monthTokens = rawMonth?.total_tokens || 0;
 
-  // Build sorted 14-day series
+  const dailyAvgCostBrl = dayOfMonth > 0 ? roundBrl(monthCostBrl / dayOfMonth) : 0;
+  const dailyAvgTokens = dayOfMonth > 0 ? Math.round(monthTokens / dayOfMonth) : 0;
+  const projectedMonthCostBrl = roundBrl(dailyAvgCostBrl * daysInMonth);
+  const projectedMonthTokens = Math.round(dailyAvgTokens * daysInMonth);
+
+  const budget = Math.max(0.01, billing.monthly_budget_brl || 25);
+  const budgetUsedPct = Math.min(999, Math.round((monthCostBrl / budget) * 1000) / 10);
+  const projectedBudgetPct =
+    Math.min(999, Math.round((projectedMonthCostBrl / budget) * 1000) / 10);
+  const remainingBudgetBrl = roundBrl(Math.max(0, budget - monthCostBrl));
+
+  const avgCostPerReqBrl =
+    monthReqs > 0
+      ? roundBrl(monthCostBrl / monthReqs)
+      : doc.totals.requests > 0
+      ? roundBrl(totalCostBrl / doc.totals.requests)
+      : 0;
+  const estimatedRemainingRequestsInBudget =
+    avgCostPerReqBrl > 0 ? Math.floor(remainingBudgetBrl / avgCostPerReqBrl) : null;
+
+  // Prepaid balance calculation
+  const spentSinceUpdateBrl = roundBrl(
+    (billing.spent_since_balance_update_usd || 0) * rate
+  );
+  const estimatedRemainingPrepaidBrl = roundBrl(
+    Math.max(0, (billing.prepaid_balance_brl || 0) - spentSinceUpdateBrl)
+  );
+  const estimatedDaysRemaining =
+    dailyAvgCostBrl > 0 && estimatedRemainingPrepaidBrl > 0
+      ? Math.floor(estimatedRemainingPrepaidBrl / dailyAvgCostBrl)
+      : null;
+
+  // Build 90-day series
   const dailyHistory: AiUsageDailyPoint[] = [];
   const now = new Date();
-  for (let i = 13; i >= 0; i--) {
+  for (let i = 89; i >= 0; i--) {
     const d = new Date(now.getTime() - i * 86_400_000);
-    const key = getTodayDateKey(d);
-    const point = doc.daily_map?.[key];
-    dailyHistory.push(
-      point || {
-        date: key,
-        prompt_tokens: 0,
-        output_tokens: 0,
-        total_tokens: 0,
-        requests: 0,
-      }
-    );
+    const { dateKey } = getSaoPauloDateParts(d);
+    const pt = doc.daily_map?.[dateKey];
+    const cUsd =
+      pt?.cost_usd !== undefined
+        ? pt.cost_usd
+        : pt
+        ? calculateCallCostUsd("gemini-2.5-flash", pt.prompt_tokens, pt.output_tokens)
+        : 0;
+    dailyHistory.push({
+      date: dateKey,
+      prompt_tokens: pt?.prompt_tokens || 0,
+      output_tokens: pt?.output_tokens || 0,
+      total_tokens: pt?.total_tokens || 0,
+      requests: pt?.requests || 0,
+      errors: pt?.errors || 0,
+      cost_usd: cUsd,
+      cost_brl: roundBrl(cUsd * rate),
+    });
   }
+
+  // Monthly history sorted newest first
+  const monthlyHistory: AiUsageMonthlyPoint[] = Object.entries(doc.monthly_map || {})
+    .map(([mKey, mVal]) => {
+      const cUsd =
+        mVal.cost_usd !== undefined
+          ? mVal.cost_usd
+          : calculateCallCostUsd(
+              "gemini-2.5-flash",
+              mVal.prompt_tokens || 0,
+              mVal.output_tokens || 0
+            );
+      return {
+        month: mKey,
+        prompt_tokens: mVal.prompt_tokens || 0,
+        output_tokens: mVal.output_tokens || 0,
+        total_tokens: mVal.total_tokens || 0,
+        requests: mVal.requests || 0,
+        errors: mVal.errors || 0,
+        cost_usd: cUsd,
+        cost_brl: roundBrl(cUsd * rate),
+      };
+    })
+    .sort((a, b) => b.month.localeCompare(a.month));
+
+  // Ensure current month always appears at top of monthly history
+  if (!monthlyHistory.some((m) => m.month === monthKey)) {
+    monthlyHistory.unshift({
+      month: monthKey,
+      prompt_tokens: 0,
+      output_tokens: 0,
+      total_tokens: 0,
+      requests: 0,
+      errors: 0,
+      cost_usd: 0,
+      cost_brl: 0,
+    });
+  }
+
+  // Feature breakdown with BRL
+  const byFeature: Record<string, AiUsageBucket & { cost_brl: number }> = {};
+  for (const [fKey, fVal] of Object.entries(doc.by_feature || {})) {
+    const cUsd =
+      fVal.cost_usd !== undefined
+        ? fVal.cost_usd
+        : calculateCallCostUsd(
+            "gemini-2.5-flash",
+            fVal.prompt_tokens || 0,
+            fVal.output_tokens || 0
+          );
+    byFeature[fKey] = {
+      requests: fVal.requests || 0,
+      errors: fVal.errors || 0,
+      prompt_tokens: fVal.prompt_tokens || 0,
+      output_tokens: fVal.output_tokens || 0,
+      total_tokens: fVal.total_tokens || 0,
+      cost_usd: cUsd,
+      cost_brl: roundBrl(cUsd * rate),
+    };
+  }
+
+  // Model breakdown with Tier 1 rate limit comparison
+  const byModel: Record<string, AiModelRateLimitSummary> = {};
+  for (const [mKey, mVal] of Object.entries(doc.by_model || {})) {
+    const pricing = getModelUnitPricingUsd(mKey);
+    const peaks = doc.model_peaks?.[mKey];
+    const cUsd =
+      mVal.cost_usd !== undefined
+        ? mVal.cost_usd
+        : calculateCallCostUsd(mKey, mVal.prompt_tokens || 0, mVal.output_tokens || 0);
+    byModel[mKey] = {
+      model: mKey,
+      requests: mVal.requests || 0,
+      errors: mVal.errors || 0,
+      prompt_tokens: mVal.prompt_tokens || 0,
+      output_tokens: mVal.output_tokens || 0,
+      total_tokens: mVal.total_tokens || 0,
+      cost_usd: cUsd,
+      cost_brl: roundBrl(cUsd * rate),
+      peak_rpm: peaks?.peak_rpm || (mVal.requests > 0 ? 1 : 0),
+      limit_rpm: pricing.limitRpm,
+      peak_tpm: peaks?.peak_tpm || 0,
+      limit_tpm: pricing.limitTpm,
+      peak_rpd: peaks?.peak_rpd || (mVal.requests > 0 ? 1 : 0),
+      limit_rpd: pricing.limitRpd,
+    };
+  }
+
+  const totalAttempts = (doc.totals.requests || 0) + (doc.totals.errors || 0);
+  const successRatePct =
+    totalAttempts > 0
+      ? Math.round(((doc.totals.requests || 0) / totalAttempts) * 1000) / 10
+      : 100;
+
+  const estimatedSavingsUsd = calculateCallCostUsd(
+    "gemini-2.5-flash",
+    Math.round((doc.totals.estimated_tokens_saved || 0) * 0.7),
+    Math.round((doc.totals.estimated_tokens_saved || 0) * 0.3)
+  );
 
   return {
     user_id: doc.user_id,
     updated_at: doc.updated_at,
-    totals: doc.totals,
-    today: todayEntry,
+    billing,
+    totals: {
+      prompt_tokens: doc.totals.prompt_tokens || 0,
+      output_tokens: doc.totals.output_tokens || 0,
+      total_tokens: doc.totals.total_tokens || 0,
+      requests: doc.totals.requests || 0,
+      errors: doc.totals.errors || 0,
+      success_rate_pct: successRatePct,
+      cache_hits: doc.totals.cache_hits || 0,
+      estimated_tokens_saved: doc.totals.estimated_tokens_saved || 0,
+      estimated_savings_brl: roundBrl(estimatedSavingsUsd * rate),
+      cost_usd: Math.round(totalCostUsd * 100000) / 100000,
+      cost_brl: totalCostBrl,
+    },
+    today: todayPoint,
     current_month: {
       month: monthKey,
-      ...monthEntry,
+      prompt_tokens: rawMonth?.prompt_tokens || 0,
+      output_tokens: rawMonth?.output_tokens || 0,
+      total_tokens: monthTokens,
+      requests: monthReqs,
+      errors: rawMonth?.errors || 0,
+      cost_usd: monthCostUsd,
+      cost_brl: monthCostBrl,
+      days_elapsed: dayOfMonth,
+      days_in_month: daysInMonth,
+      daily_avg_cost_brl: dailyAvgCostBrl,
+      daily_avg_tokens: dailyAvgTokens,
+      projected_month_cost_brl: projectedMonthCostBrl,
+      projected_month_tokens: projectedMonthTokens,
+      budget_used_pct: budgetUsedPct,
+      projected_budget_pct: projectedBudgetPct,
+      remaining_budget_brl: remainingBudgetBrl,
+      avg_cost_per_request_brl: avgCostPerReqBrl,
+      estimated_remaining_requests_in_budget: estimatedRemainingRequestsInBudget,
     },
-    by_feature: doc.by_feature || {},
-    by_model: doc.by_model || {},
+    prepaid: {
+      configured_balance_brl: billing.prepaid_balance_brl || 0,
+      spent_since_update_brl: spentSinceUpdateBrl,
+      estimated_remaining_brl: estimatedRemainingPrepaidBrl,
+      estimated_days_remaining: estimatedDaysRemaining,
+      updated_at: billing.prepaid_balance_updated_at || "",
+    },
+    error_breakdown: doc.error_breakdown || {},
+    by_feature: byFeature,
+    by_model: byModel,
     daily_history: dailyHistory,
-    recent_logs: (doc.recent_logs || []).slice(0, 20),
-    estimated_cost_usd: estimateGeminiCostUsd(doc.by_model || {}),
+    monthly_history: monthlyHistory,
+    recent_logs: (doc.recent_logs || []).slice(0, 30).map((log) => ({
+      ...log,
+      cost_usd: log.cost_usd ?? 0,
+      cost_brl: log.cost_brl ?? roundBrl((log.cost_usd ?? 0) * rate),
+      status: log.status || "success",
+    })),
+    estimated_cost_usd: Math.round(totalCostUsd * 100000) / 100000,
+    estimated_cost_brl: totalCostBrl,
   };
 }
 
@@ -206,9 +613,12 @@ async function loadRawDoc(targetUserId: string): Promise<StoredAiUsageDoc> {
         return {
           ...base,
           ...data,
+          billing: { ...base.billing, ...(data.billing || {}) },
           totals: { ...base.totals, ...(data.totals || {}) },
+          error_breakdown: data.error_breakdown || {},
           by_feature: data.by_feature || {},
           by_model: data.by_model || {},
+          model_peaks: data.model_peaks || {},
           daily_map: data.daily_map || {},
           monthly_map: data.monthly_map || {},
           recent_logs: Array.isArray(data.recent_logs) ? data.recent_logs : [],
@@ -222,14 +632,14 @@ async function loadRawDoc(targetUserId: string): Promise<StoredAiUsageDoc> {
 }
 
 async function persistRawDoc(doc: StoredAiUsageDoc): Promise<void> {
-  // Prune daily_map older than 90 days to keep Firestore document compact
+  // Retain 120 days of daily history to cover 90-day views comfortably
   const keys = Object.keys(doc.daily_map || {}).sort();
-  if (keys.length > 90) {
-    for (const oldKey of keys.slice(0, keys.length - 90)) {
+  if (keys.length > 120) {
+    for (const oldKey of keys.slice(0, keys.length - 120)) {
       delete doc.daily_map[oldKey];
     }
   }
-  doc.recent_logs = (doc.recent_logs || []).slice(0, 25);
+  doc.recent_logs = (doc.recent_logs || []).slice(0, 40);
   doc.updated_at = new Date().toISOString();
 
   memoryUsageStore.set(doc.user_id, doc);
@@ -266,47 +676,84 @@ export async function recordAiTokenUsage(params: {
     if (totalTokens === 0) return;
 
     const now = new Date();
-    const todayKey = getTodayDateKey(now);
-    const monthKey = getMonthKey(now);
-    const modelKey = (params.model || "gemini-flash").replace(/\./g, "_");
-    const modelLabel = params.model || "gemini-flash";
+    const { dateKey: todayKey, monthKey, minuteKey } = getSaoPauloDateParts(now);
+    const modelLabel = params.model || "gemini-2.5-flash";
     const featureKey = params.feature || "other";
+    const callCostUsd = calculateCallCostUsd(modelLabel, promptTokens, outputTokens);
 
     const doc = await loadRawDoc(targetUserId);
+    const rate = doc.billing?.usd_to_brl_rate > 0 ? doc.billing.usd_to_brl_rate : 5.8;
+    const callCostBrl = roundBrl(callCostUsd * rate);
 
     doc.totals.prompt_tokens += promptTokens;
     doc.totals.output_tokens += outputTokens;
     doc.totals.total_tokens += totalTokens;
     doc.totals.requests += 1;
+    doc.totals.cost_usd = (doc.totals.cost_usd || 0) + callCostUsd;
+
+    if (doc.billing && doc.billing.prepaid_balance_brl > 0) {
+      doc.billing.spent_since_balance_update_usd =
+        (doc.billing.spent_since_balance_update_usd || 0) + callCostUsd;
+    }
 
     // By feature
     if (!doc.by_feature[featureKey]) {
       doc.by_feature[featureKey] = {
         requests: 0,
+        errors: 0,
         prompt_tokens: 0,
         output_tokens: 0,
         total_tokens: 0,
+        cost_usd: 0,
       };
     }
     doc.by_feature[featureKey].requests += 1;
     doc.by_feature[featureKey].prompt_tokens += promptTokens;
     doc.by_feature[featureKey].output_tokens += outputTokens;
     doc.by_feature[featureKey].total_tokens += totalTokens;
+    doc.by_feature[featureKey].cost_usd =
+      (doc.by_feature[featureKey].cost_usd || 0) + callCostUsd;
 
-    // By model (use safe display key — Firestore map keys can safely store strings without dots or with safe key)
+    // By model
     if (!doc.by_model[modelLabel]) {
       doc.by_model[modelLabel] = {
         requests: 0,
+        errors: 0,
         prompt_tokens: 0,
         output_tokens: 0,
         total_tokens: 0,
+        cost_usd: 0,
       };
     }
-    void modelKey;
     doc.by_model[modelLabel].requests += 1;
     doc.by_model[modelLabel].prompt_tokens += promptTokens;
     doc.by_model[modelLabel].output_tokens += outputTokens;
     doc.by_model[modelLabel].total_tokens += totalTokens;
+    doc.by_model[modelLabel].cost_usd =
+      (doc.by_model[modelLabel].cost_usd || 0) + callCostUsd;
+
+    // Peak RPM / TPM / RPD tracking per model
+    if (!doc.model_peaks[modelLabel]) {
+      doc.model_peaks[modelLabel] = { peak_rpm: 0, peak_tpm: 0, peak_rpd: 0 };
+    }
+    const pk = doc.model_peaks[modelLabel];
+    if (pk.last_minute_key === minuteKey) {
+      pk.last_minute_reqs = (pk.last_minute_reqs || 0) + 1;
+      pk.last_minute_tokens = (pk.last_minute_tokens || 0) + totalTokens;
+    } else {
+      pk.last_minute_key = minuteKey;
+      pk.last_minute_reqs = 1;
+      pk.last_minute_tokens = totalTokens;
+    }
+    if (pk.last_day_key === todayKey) {
+      pk.last_day_reqs = (pk.last_day_reqs || 0) + 1;
+    } else {
+      pk.last_day_key = todayKey;
+      pk.last_day_reqs = 1;
+    }
+    pk.peak_rpm = Math.max(pk.peak_rpm || 0, pk.last_minute_reqs || 1);
+    pk.peak_tpm = Math.max(pk.peak_tpm || 0, pk.last_minute_tokens || totalTokens);
+    pk.peak_rpd = Math.max(pk.peak_rpd || 0, pk.last_day_reqs || 1);
 
     // Daily
     if (!doc.daily_map[todayKey]) {
@@ -316,12 +763,16 @@ export async function recordAiTokenUsage(params: {
         output_tokens: 0,
         total_tokens: 0,
         requests: 0,
+        errors: 0,
+        cost_usd: 0,
       };
     }
     doc.daily_map[todayKey].prompt_tokens += promptTokens;
     doc.daily_map[todayKey].output_tokens += outputTokens;
     doc.daily_map[todayKey].total_tokens += totalTokens;
     doc.daily_map[todayKey].requests += 1;
+    doc.daily_map[todayKey].cost_usd =
+      (doc.daily_map[todayKey].cost_usd || 0) + callCostUsd;
 
     // Monthly
     if (!doc.monthly_map[monthKey]) {
@@ -330,12 +781,16 @@ export async function recordAiTokenUsage(params: {
         output_tokens: 0,
         total_tokens: 0,
         requests: 0,
+        errors: 0,
+        cost_usd: 0,
       };
     }
     doc.monthly_map[monthKey].prompt_tokens += promptTokens;
     doc.monthly_map[monthKey].output_tokens += outputTokens;
     doc.monthly_map[monthKey].total_tokens += totalTokens;
     doc.monthly_map[monthKey].requests += 1;
+    doc.monthly_map[monthKey].cost_usd =
+      (doc.monthly_map[monthKey].cost_usd || 0) + callCostUsd;
 
     // Recent log
     doc.recent_logs.unshift({
@@ -346,12 +801,104 @@ export async function recordAiTokenUsage(params: {
       prompt_tokens: promptTokens,
       output_tokens: outputTokens,
       total_tokens: totalTokens,
+      cost_usd: callCostUsd,
+      cost_brl: callCostBrl,
       cached: false,
+      status: "success",
     });
 
     await persistRawDoc(doc);
   } catch (err) {
     console.warn("[AiUsage] recordAiTokenUsage warning:", err);
+  }
+}
+
+export async function recordAiApiError(params: {
+  userId: string;
+  feature: AiUsageFeature;
+  model: string;
+  errorCode: string;
+}): Promise<void> {
+  try {
+    if (!params.userId) return;
+    const targetUserId = resolveTargetUserId(params.userId);
+    const now = new Date();
+    const { dateKey: todayKey, monthKey } = getSaoPauloDateParts(now);
+    const code = (params.errorCode || "API_ERROR").slice(0, 40);
+    const modelLabel = params.model || "gemini";
+    const featureKey = params.feature || "other";
+
+    const doc = await loadRawDoc(targetUserId);
+    doc.totals.errors = (doc.totals.errors || 0) + 1;
+    doc.error_breakdown[code] = (doc.error_breakdown[code] || 0) + 1;
+
+    if (!doc.by_feature[featureKey]) {
+      doc.by_feature[featureKey] = {
+        requests: 0,
+        errors: 0,
+        prompt_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        cost_usd: 0,
+      };
+    }
+    doc.by_feature[featureKey].errors = (doc.by_feature[featureKey].errors || 0) + 1;
+
+    if (!doc.by_model[modelLabel]) {
+      doc.by_model[modelLabel] = {
+        requests: 0,
+        errors: 0,
+        prompt_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        cost_usd: 0,
+      };
+    }
+    doc.by_model[modelLabel].errors = (doc.by_model[modelLabel].errors || 0) + 1;
+
+    if (!doc.daily_map[todayKey]) {
+      doc.daily_map[todayKey] = {
+        date: todayKey,
+        prompt_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        requests: 0,
+        errors: 0,
+        cost_usd: 0,
+      };
+    }
+    doc.daily_map[todayKey].errors = (doc.daily_map[todayKey].errors || 0) + 1;
+
+    if (!doc.monthly_map[monthKey]) {
+      doc.monthly_map[monthKey] = {
+        prompt_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        requests: 0,
+        errors: 0,
+        cost_usd: 0,
+      };
+    }
+    doc.monthly_map[monthKey].errors = (doc.monthly_map[monthKey].errors || 0) + 1;
+
+    doc.recent_logs.unshift({
+      id: `err-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      timestamp: now.toISOString(),
+      feature: featureKey,
+      model: modelLabel,
+      prompt_tokens: 0,
+      output_tokens: 0,
+      total_tokens: 0,
+      cost_usd: 0,
+      cost_brl: 0,
+      cached: false,
+      status: "error",
+      error_code: code,
+    });
+
+    await persistRawDoc(doc);
+  } catch (err) {
+    console.warn("[AiUsage] recordAiApiError warning:", err);
   }
 }
 
@@ -374,12 +921,78 @@ export async function recordAiCacheHit(
       prompt_tokens: 0,
       output_tokens: 0,
       total_tokens: 0,
+      cost_usd: 0,
+      cost_brl: 0,
       cached: true,
+      status: "success",
     });
     await persistRawDoc(doc);
   } catch (err) {
     console.warn("[AiUsage] recordAiCacheHit warning:", err);
   }
+}
+
+export async function updateAiBillingConfig(
+  userId: string,
+  patch: Partial<{
+    monthly_budget_brl: number;
+    usd_to_brl_rate: number;
+    prepaid_balance_brl: number;
+    add_prepaid_topup_brl: number;
+    tier_label: string;
+  }>
+): Promise<AiUsageStats> {
+  const targetUserId = resolveTargetUserId(userId);
+  const doc = await loadRawDoc(targetUserId);
+
+  if (
+    typeof patch.monthly_budget_brl === "number" &&
+    Number.isFinite(patch.monthly_budget_brl) &&
+    patch.monthly_budget_brl > 0
+  ) {
+    doc.billing.monthly_budget_brl = Math.round(patch.monthly_budget_brl * 100) / 100;
+  }
+
+  if (
+    typeof patch.usd_to_brl_rate === "number" &&
+    Number.isFinite(patch.usd_to_brl_rate) &&
+    patch.usd_to_brl_rate > 0
+  ) {
+    doc.billing.usd_to_brl_rate = Math.round(patch.usd_to_brl_rate * 100) / 100;
+  }
+
+  if (
+    typeof patch.add_prepaid_topup_brl === "number" &&
+    Number.isFinite(patch.add_prepaid_topup_brl) &&
+    patch.add_prepaid_topup_brl > 0
+  ) {
+    const rate = doc.billing.usd_to_brl_rate > 0 ? doc.billing.usd_to_brl_rate : 5.8;
+    const currentRem = Math.max(
+      0,
+      (doc.billing.prepaid_balance_brl || 0) -
+        (doc.billing.spent_since_balance_update_usd || 0) * rate
+    );
+    doc.billing.prepaid_balance_brl =
+      Math.round((currentRem + patch.add_prepaid_topup_brl) * 100) / 100;
+    doc.billing.spent_since_balance_update_usd = 0;
+    doc.billing.prepaid_balance_updated_at = new Date().toISOString();
+  } else if (
+    typeof patch.prepaid_balance_brl === "number" &&
+    Number.isFinite(patch.prepaid_balance_brl) &&
+    patch.prepaid_balance_brl >= 0
+  ) {
+    doc.billing.prepaid_balance_brl =
+      Math.round(patch.prepaid_balance_brl * 100) / 100;
+    doc.billing.spent_since_balance_update_usd = 0;
+    doc.billing.prepaid_balance_updated_at = new Date().toISOString();
+  }
+
+  if (typeof patch.tier_label === "string" && patch.tier_label.trim()) {
+    doc.billing.tier_label = patch.tier_label.trim().slice(0, 40);
+  }
+
+  await persistRawDoc(doc);
+  return toPublicStats(doc);
 }
 
 export async function getAiUsageStats(userId: string): Promise<AiUsageStats> {
@@ -390,8 +1003,13 @@ export async function getAiUsageStats(userId: string): Promise<AiUsageStats> {
 
 export async function resetAiUsageStats(userId: string): Promise<AiUsageStats> {
   const targetUserId = resolveTargetUserId(userId);
+  const existing = await loadRawDoc(targetUserId);
   const empty = createEmptyDoc(targetUserId);
+  // Preserve user's billing budget & rate preferences when resetting usage counters
+  empty.billing = {
+    ...existing.billing,
+    spent_since_balance_update_usd: 0,
+  };
   await persistRawDoc(empty);
   return toPublicStats(empty);
 }
-

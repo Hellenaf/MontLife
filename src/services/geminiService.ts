@@ -17,7 +17,7 @@ import {
 import { aiCache } from "@/lib/aiCache";
 import { normalizeCategory, STANDARD_CATEGORIES } from "@/lib/categories";
 import { getAiUsageContext } from "@/lib/aiUsageContext";
-import { recordAiTokenUsage } from "@/services/aiUsageService";
+import { recordAiTokenUsage, recordAiApiError } from "@/services/aiUsageService";
 
 const SYSTEM_PROMPT = `Você é o assistente executivo e arquiteto de demandas sênior do MontLife.
 Sua missão é REESCREVER e ESTRUTURAR qualquer entrada em linguagem natural (áudios transcritos, mensagens informais de WhatsApp/Teams, rascunhos confusos ou relatos longos) em uma demanda objetiva, direta ao ponto, com título apropriado e sub-tarefas práticas de execução.
@@ -848,14 +848,29 @@ function fallbackTriage(rawInput: string): GeminiTriageResponse {
   };
 }
 
-// Active production Gemini model cascade (fastest production 2.5 & latest aliases first)
+// Active economical Gemini Flash model cascade (never silently falls back to expensive Pro models)
 const PRIMARY_FLASH_MODELS = [
   "gemini-2.5-flash",
-  "gemini-flash-latest",
   "gemini-2.5-flash-lite",
+  "gemini-flash-latest",
   "gemini-flash-lite-latest",
-  "gemini-2.5-pro",
 ];
+
+// Avoid repeating 404 NotFound calls against models unavailable in the current project/region
+const unavailableModelUntil = new Map<string, number>();
+
+function classifyGeminiErrorCode(err: unknown): string {
+  const status = typeof (err as any)?.status === "number" ? (err as any).status : 0;
+  const msg = (err instanceof Error ? err.message : String(err || "")).toLowerCase();
+  if (status === 404 || msg.includes("404") || msg.includes("not found")) return "404 NotFound";
+  if (status === 429 || msg.includes("429") || msg.includes("resource_exhausted") || msg.includes("quota")) {
+    return "429 Quota/RateLimit";
+  }
+  if (msg.includes("timeout")) return "Timeout";
+  if (status === 401 || status === 403 || msg.includes("api key")) return "401/403 Auth";
+  if (status >= 500 || msg.includes("503") || msg.includes("overloaded")) return "5xx Server";
+  return status ? `HTTP ${status}` : "API Error";
+}
 
 const MODEL_CALL_TIMEOUT_MS = 15000;
 
@@ -1022,12 +1037,15 @@ async function generateWithActiveGeminiModels(
   contents: string,
   config: Record<string, any>
 ): Promise<{ text: string; modelUsed: string } | null> {
+  const now = Date.now();
   const orderedCandidates = Array.from(
     new Set([
       ...(cachedWorkingModel ? [cachedWorkingModel] : []),
       ...PRIMARY_FLASH_MODELS,
     ])
-  );
+  ).filter((m) => (unavailableModelUntil.get(m) || 0) <= now);
+
+  const usageCtx = getAiUsageContext();
 
   for (const modelName of orderedCandidates) {
     try {
@@ -1042,12 +1060,25 @@ async function generateWithActiveGeminiModels(
       if (cachedWorkingModel === modelName) {
         cachedWorkingModel = null;
       }
+      const errCode = classifyGeminiErrorCode(modelErr);
+      if (errCode === "404 NotFound") {
+        // Cache 404 model for 6 hours so we never spam 404 errors on every call
+        unavailableModelUntil.set(modelName, Date.now() + 6 * 60 * 60 * 1000);
+      }
+      if (usageCtx?.userId) {
+        void recordAiApiError({
+          userId: usageCtx.userId,
+          feature: usageCtx.feature,
+          model: modelName,
+          errorCode: errCode,
+        });
+      }
       if (isInvalidApiKeyError(modelErr)) {
         console.warn(`[Gemini] Invalid API key detected on ${modelName}; aborting cascade.`);
         return null;
       }
       const msg = modelErr?.message || String(modelErr);
-      console.warn(`[Gemini] Model ${modelName} failed:`, msg.slice(0, 220));
+      console.warn(`[Gemini] Model ${modelName} failed (${errCode}):`, msg.slice(0, 220));
     }
   }
 
@@ -1055,6 +1086,7 @@ async function generateWithActiveGeminiModels(
   const discovered = await discoverLiveFlashModels(ai);
   for (const modelName of discovered) {
     if (orderedCandidates.includes(modelName)) continue;
+    if ((unavailableModelUntil.get(modelName) || 0) > Date.now()) continue;
     try {
       const response = await callGenerateWithTimeout(ai, modelName, contents, config);
       const respText = extractRawText(response).trim();
@@ -1064,11 +1096,23 @@ async function generateWithActiveGeminiModels(
         return { text: respText, modelUsed: modelName };
       }
     } catch (modelErr: any) {
+      const errCode = classifyGeminiErrorCode(modelErr);
+      if (errCode === "404 NotFound") {
+        unavailableModelUntil.set(modelName, Date.now() + 6 * 60 * 60 * 1000);
+      }
+      if (usageCtx?.userId) {
+        void recordAiApiError({
+          userId: usageCtx.userId,
+          feature: usageCtx.feature,
+          model: modelName,
+          errorCode: errCode,
+        });
+      }
       if (isInvalidApiKeyError(modelErr)) {
         return null;
       }
       const msg = modelErr?.message || String(modelErr);
-      console.warn(`[Gemini] Discovered model ${modelName} failed:`, msg.slice(0, 220));
+      console.warn(`[Gemini] Discovered model ${modelName} failed (${errCode}):`, msg.slice(0, 220));
     }
   }
 

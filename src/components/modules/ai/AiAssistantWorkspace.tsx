@@ -116,6 +116,9 @@ export function AiAssistantWorkspace() {
     total: number;
     month: number;
     today: number;
+    monthCostBrl: number;
+    projectedBrl: number;
+    budgetBrl: number;
   } | null>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
 
@@ -129,6 +132,9 @@ export function AiAssistantWorkspace() {
             total: data.usage.totals?.total_tokens || 0,
             month: data.usage.current_month?.total_tokens || 0,
             today: data.usage.today?.total_tokens || 0,
+            monthCostBrl: data.usage.current_month?.cost_brl || 0,
+            projectedBrl: data.usage.current_month?.projected_month_cost_brl || 0,
+            budgetBrl: data.usage.billing?.monthly_budget_brl || 25,
           });
         }
       }
@@ -349,19 +355,29 @@ export function AiAssistantWorkspace() {
             </div>
 
             <Link
-              href="/configuracoes?tab=preferencias#consumo-tokens"
+              href="/relatorios?tab=ia"
               className="block p-3 rounded-[10px] bg-surface border border-line hover:border-brand text-[11px] space-y-1 transition-colors"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-ink inline-flex items-center gap-1.5">
                   <Cpu className="w-3.5 h-3.5 text-brand" />
-                  Consumo de tokens
+                  Custos & Tokens IA
                 </span>
-                <span className="text-[10px] font-semibold text-brand">Detalhes →</span>
+                <span className="text-[10px] font-semibold text-brand">Previsão →</span>
               </div>
               <p className="font-mono text-ink-muted">
-                Mês: <strong className="text-ink">{new Intl.NumberFormat("pt-BR").format(tokenStats?.month || 0)}</strong> • Hoje:{" "}
-                <strong className="text-brand">{new Intl.NumberFormat("pt-BR").format(tokenStats?.today || 0)}</strong>
+                Mês:{" "}
+                <strong className="text-ink">
+                  R$ {(tokenStats?.monthCostBrl || 0).toFixed(2).replace(".", ",")}
+                </strong>{" "}
+                / R$ {(tokenStats?.budgetBrl || 25).toFixed(0)} • Proj.:{" "}
+                <strong className="text-brand">
+                  R$ {(tokenStats?.projectedBrl || 0).toFixed(2).replace(".", ",")}
+                </strong>
+              </p>
+              <p className="font-mono text-[10px] text-ink-muted">
+                Tokens mês: {new Intl.NumberFormat("pt-BR").format(tokenStats?.month || 0)} • Hoje:{" "}
+                {new Intl.NumberFormat("pt-BR").format(tokenStats?.today || 0)}
               </p>
             </Link>
           </div>
@@ -398,13 +414,14 @@ export function AiAssistantWorkspace() {
 
           <div className="flex items-center gap-2 shrink-0">
             <Link
-              href="/configuracoes?tab=preferencias#consumo-tokens"
-              title="Ver consumo detalhado de tokens Gemini nas Configurações"
+              href="/relatorios?tab=ia"
+              title="Ver métricas detalhadas de custos em R$ e previsão mensal da IA"
               className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[8px] bg-surface hover:bg-lavender-soft border border-line text-[11px] font-mono text-ink-muted hover:text-brand transition-colors"
             >
               <Cpu className="w-3.5 h-3.5 text-brand" />
               <span>
-                {new Intl.NumberFormat("pt-BR").format(tokenStats?.total || 0)} tok
+                R$ {(tokenStats?.monthCostBrl || 0).toFixed(2).replace(".", ",")} •{" "}
+                {new Intl.NumberFormat("pt-BR").format(tokenStats?.month || 0)} tok
               </span>
             </Link>
             <select

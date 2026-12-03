@@ -28,13 +28,11 @@ import {
   Mail,
   Sliders,
   Cpu,
-  Coins,
-  Activity,
-  Loader2,
   Database,
 } from "lucide-react";
 import { useTheme } from "@/context/ThemeContext";
 import { useWorkspace, isTaskMatchingWorkspace } from "@/context/WorkspaceContext";
+import { AiUsageAnalyticsPanel } from "@/components/modules/ai/AiUsageAnalyticsPanel";
 import { format, parseISO } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import type { AiUsageStats } from "@/services/aiUsageService";
@@ -66,18 +64,6 @@ const SECTIONS: {
     icon: Database,
   },
 ];
-
-const FEATURE_LABELS: Record<string, string> = {
-  chat: "Chat Assistente IA",
-  triage: "Triagem de Demandas",
-  briefing: "Briefing Diário",
-  notes: "Anotações com IA",
-  task_assist: "Assistente na Demanda",
-  categorize: "Categorização Automática",
-  report_summary: "Parecer de Relatórios",
-  wiki_guide: "Guia Wiki IA",
-  other: "Outros recursos IA",
-};
 
 function resolveTabParam(raw?: string | null): SettingsSection {
   const key = (raw || "").toLowerCase().trim();
@@ -142,11 +128,8 @@ export function SettingsWorkspaceView() {
     "objetivo"
   );
 
-  // Live Gemini AI token consumption stats
+  // Live Gemini AI summary for sidebar quick card
   const [aiUsage, setAiUsage] = useState<AiUsageStats | null>(null);
-  const [isLoadingUsage, setIsLoadingUsage] = useState(false);
-  const [isResettingUsage, setIsResettingUsage] = useState(false);
-  const [confirmResetUsage, setConfirmResetUsage] = useState(false);
 
   useEffect(() => {
     if (tabParam) {
@@ -171,8 +154,7 @@ export function SettingsWorkspaceView() {
     } catch {}
   }, []);
 
-  const loadAiUsage = useCallback(async () => {
-    setIsLoadingUsage(true);
+  const loadAiUsageSummary = useCallback(async () => {
     try {
       const res = await fetch("/api/ai/usage", { cache: "no-store" });
       if (res.ok) {
@@ -183,35 +165,12 @@ export function SettingsWorkspaceView() {
       }
     } catch {
       // ignore offline
-    } finally {
-      setIsLoadingUsage(false);
     }
   }, []);
 
   useEffect(() => {
-    loadAiUsage();
-  }, [loadAiUsage]);
-
-  const handleResetAiUsage = async () => {
-    setIsResettingUsage(true);
-    try {
-      const res = await fetch("/api/ai/usage", { method: "DELETE" });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success && data.usage) {
-          setAiUsage(data.usage);
-          setConfirmResetUsage(false);
-          setUndoToast({
-            id: `ai-usage-reset-${Date.now()}`,
-            message: "Contador de tokens IA zerado",
-            variant: "success",
-          });
-        }
-      }
-    } finally {
-      setIsResettingUsage(false);
-    }
-  };
+    loadAiUsageSummary();
+  }, [loadAiUsageSummary]);
 
   const masterEmail = useMemo(
     () => (currentUser?.email || "").toLowerCase().trim(),
@@ -302,29 +261,6 @@ export function SettingsWorkspaceView() {
   const personalTasks = tasks.filter((t) => isTaskMatchingWorkspace(t, "personal"));
   const completedTotal = tasks.filter((t) => t.status === "COMPLETED").length;
 
-  const featureBreakdown = useMemo(() => {
-    if (!aiUsage?.by_feature) return [];
-    return Object.entries(aiUsage.by_feature)
-      .map(([key, bucket]) => ({
-        key,
-        label: FEATURE_LABELS[key] || key,
-        ...bucket,
-      }))
-      .sort((a, b) => b.total_tokens - a.total_tokens);
-  }, [aiUsage]);
-
-  const modelBreakdown = useMemo(() => {
-    if (!aiUsage?.by_model) return [];
-    return Object.entries(aiUsage.by_model)
-      .map(([model, bucket]) => ({ model, ...bucket }))
-      .sort((a, b) => b.total_tokens - a.total_tokens);
-  }, [aiUsage]);
-
-  const maxDailyTokens = useMemo(() => {
-    const hist = aiUsage?.daily_history || [];
-    return Math.max(1, ...hist.map((d) => d.total_tokens));
-  }, [aiUsage]);
-
   return (
     <div className="flex-1 min-h-0 w-full h-full flex flex-col lg:flex-row overflow-hidden bg-canvas">
       {/* Left Consolidated 3-Section Navigation */}
@@ -365,7 +301,7 @@ export function SettingsWorkspaceView() {
           </div>
         </div>
 
-        {/* Compact AI Token Quick Summary Card in Sidebar */}
+        {/* Compact AI Cost & Forecast Quick Summary Card in Sidebar */}
         <button
           type="button"
           onClick={() => setActiveTab("preferencias")}
@@ -374,23 +310,26 @@ export function SettingsWorkspaceView() {
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-ink">
               <Cpu className="w-3.5 h-3.5 text-brand" />
-              Tokens IA (Gemini)
+              Gasto IA no mês
             </span>
             <span className="text-[10px] font-mono text-brand font-semibold">
-              Ver painel
+              Detalhes
             </span>
           </div>
           <div className="flex items-baseline justify-between gap-2">
             <span className="text-lg font-bold font-mono text-ink tabular">
-              {formatCompactTokens(aiUsage?.totals.total_tokens || 0)}
+              R$ {(aiUsage?.current_month.cost_brl || 0).toFixed(2).replace(".", ",")}
             </span>
             <span className="text-[10px] font-mono text-ink-muted">
-              Mês: {formatCompactTokens(aiUsage?.current_month.total_tokens || 0)}
+              / R$ {(aiUsage?.billing.monthly_budget_brl || 25).toFixed(0)}
             </span>
           </div>
-          <p className="text-[10px] text-ink-muted">
-            Hoje: {formatCompactTokens(aiUsage?.today.total_tokens || 0)} •{" "}
-            {aiUsage?.totals.requests || 0} chamadas
+          <p className="text-[10px] text-ink-muted font-mono">
+            Proj.: R${" "}
+            {(aiUsage?.current_month.projected_month_cost_brl || 0)
+              .toFixed(2)
+              .replace(".", ",")}{" "}
+            • {formatCompactTokens(aiUsage?.current_month.total_tokens || 0)} tok
           </p>
         </button>
       </aside>
@@ -683,269 +622,17 @@ export function SettingsWorkspaceView() {
                 </p>
               </div>
 
-              {/* 2A. PAINEL DE CONSUMO DE TOKENS DA IA (GEMINI) */}
-              <section id="consumo-tokens" className="ml-card p-5 sm:p-6 space-y-5 border-brand/40">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-[10px] bg-lavender-soft text-brand flex items-center justify-center shrink-0">
-                      <Cpu className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h2 className="text-sm font-bold text-ink flex items-center gap-2">
-                        <span>Consumo de Tokens da IA (Google Gemini)</span>
-                        <span className="px-2 py-0.5 rounded-[6px] bg-lavender-soft text-brand text-[10px] font-mono font-semibold">
-                          Tempo real
-                        </span>
-                      </h2>
-                      <p className="text-[11px] text-ink-muted">
-                        Contabilizado diretamente dos metadados oficiais de uso (`usageMetadata`) de cada chamada Gemini feita pelo MontLife.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={loadAiUsage}
-                      disabled={isLoadingUsage}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] bg-sidebar hover:bg-lavender-soft border border-line text-xs font-semibold text-ink cursor-pointer disabled:opacity-50"
-                    >
-                      {isLoadingUsage ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-brand" />
-                      ) : (
-                        <RefreshCw className="w-3.5 h-3.5 text-brand" />
-                      )}
-                      <span>Atualizar</span>
-                    </button>
-
-                    {!confirmResetUsage ? (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmResetUsage(true)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border border-line bg-sidebar hover:bg-rose-500/10 hover:text-rose-600 text-[11px] font-semibold text-ink-muted cursor-pointer"
-                        title="Zerar contador de tokens"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>Zerar</span>
-                      </button>
-                    ) : (
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={handleResetAiUsage}
-                          disabled={isResettingUsage}
-                          className="px-2.5 py-1.5 rounded-[8px] bg-rose-600 text-white text-[11px] font-semibold cursor-pointer"
-                        >
-                          {isResettingUsage ? "..." : "Confirmar"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmResetUsage(false)}
-                          className="px-2 py-1.5 rounded-[8px] bg-sidebar border border-line text-[11px] text-ink-muted cursor-pointer"
-                        >
-                          Cancelar
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* 4 KPI Cards de Tokens */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div className="p-3.5 rounded-[11px] bg-sidebar border border-line space-y-1">
-                    <span className="text-[11px] text-ink-muted font-medium flex items-center justify-between">
-                      <span>Total acumulado</span>
-                      <Activity className="w-3.5 h-3.5 text-brand" />
-                    </span>
-                    <p className="text-xl font-bold font-mono text-ink tabular">
-                      {formatNumberPt(aiUsage?.totals.total_tokens || 0)}
-                    </p>
-                    <p className="text-[10px] font-mono text-ink-muted">
-                      Entrada: {formatCompactTokens(aiUsage?.totals.prompt_tokens || 0)} • Saída:{" "}
-                      {formatCompactTokens(aiUsage?.totals.output_tokens || 0)}
-                    </p>
-                  </div>
-
-                  <div className="p-3.5 rounded-[11px] bg-sidebar border border-line space-y-1">
-                    <span className="text-[11px] text-ink-muted font-medium flex items-center justify-between">
-                      <span>Neste mês ({aiUsage?.current_month.month || "atual"})</span>
-                      <Sparkles className="w-3.5 h-3.5 text-brand" />
-                    </span>
-                    <p className="text-xl font-bold font-mono text-brand tabular">
-                      {formatNumberPt(aiUsage?.current_month.total_tokens || 0)}
-                    </p>
-                    <p className="text-[10px] font-mono text-ink-muted">
-                      {formatNumberPt(aiUsage?.current_month.requests || 0)} requisição(ões) no mês
-                    </p>
-                  </div>
-
-                  <div className="p-3.5 rounded-[11px] bg-sidebar border border-line space-y-1">
-                    <span className="text-[11px] text-ink-muted font-medium flex items-center justify-between">
-                      <span>Consumo hoje</span>
-                      <Cpu className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    </span>
-                    <p className="text-xl font-bold font-mono text-ink tabular">
-                      {formatNumberPt(aiUsage?.today.total_tokens || 0)}
-                    </p>
-                    <p className="text-[10px] font-mono text-ink-muted">
-                      {formatNumberPt(aiUsage?.today.requests || 0)} chamada(s) hoje
-                    </p>
-                  </div>
-
-                  <div className="p-3.5 rounded-[11px] bg-sidebar border border-line space-y-1">
-                    <span className="text-[11px] text-ink-muted font-medium flex items-center justify-between">
-                      <span>Custo estimado (ref.)</span>
-                      <Coins className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                    </span>
-                    <p className="text-xl font-bold font-mono text-ink tabular">
-                      US$ {(aiUsage?.estimated_cost_usd || 0).toFixed(4)}
-                    </p>
-                    <p className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">
-                      Cache: {formatCompactTokens(aiUsage?.totals.estimated_tokens_saved || 0)} economizados
-                    </p>
-                  </div>
-                </div>
-
-                {/* Gráfico 14 dias + Distribuição por recurso e modelo */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                  <div className="lg:col-span-6 p-4 rounded-[11px] bg-sidebar border border-line space-y-3">
-                    <div className="flex items-center justify-between">
-                      <p className="text-xs font-bold text-ink">
-                        Histórico diário (últimos 14 dias)
-                      </p>
-                      <span className="text-[10px] font-mono text-ink-muted">
-                        Pico: {formatCompactTokens(maxDailyTokens)}
-                      </span>
-                    </div>
-                    <div
-                      className="grid gap-1 items-end h-[76px] pt-2 border-b border-line pb-1"
-                      style={{ gridTemplateColumns: "repeat(14, minmax(0, 1fr))" }}
-                    >
-                      {(aiUsage?.daily_history || []).map((pt) => {
-                        const heightPct =
-                          pt.total_tokens > 0
-                            ? Math.max(12, Math.round((pt.total_tokens / maxDailyTokens) * 100))
-                            : 4;
-                        return (
-                          <div
-                            key={pt.date}
-                            title={`${pt.date}: ${formatNumberPt(pt.total_tokens)} tokens (${pt.requests} chamadas)`}
-                            className="h-full flex flex-col justify-end items-center"
-                          >
-                            <div
-                              className={`w-full max-w-[14px] rounded-t-[3px] transition-all ${
-                                pt.total_tokens > 0 ? "bg-brand" : "bg-lavender-soft"
-                              }`}
-                              style={{ height: `${heightPct}%` }}
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-                    <div className="flex items-center justify-between text-[10px] font-mono text-ink-muted">
-                      <span>{aiUsage?.daily_history?.[0]?.date.slice(5) || ""}</span>
-                      <span>Hoje ({aiUsage?.today.date.slice(5) || ""})</span>
-                    </div>
-                  </div>
-
-                  <div className="lg:col-span-6 p-4 rounded-[11px] bg-sidebar border border-line space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <p className="text-xs font-bold text-ink">Uso por recurso & modelo</p>
-                      <span className="text-[10px] font-mono text-ink-muted">
-                        {aiUsage?.totals.requests || 0} chamadas totais
-                      </span>
-                    </div>
-
-                    {featureBreakdown.length === 0 ? (
-                      <p className="text-xs text-ink-muted py-4 text-center">
-                        Nenhum consumo registrado ainda. Use o Assistente IA, Triagem ou Anotações para ver as métricas aparecerem automaticamente aqui.
-                      </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {featureBreakdown.slice(0, 5).map((f) => {
-                          const share =
-                            (aiUsage?.totals.total_tokens || 0) > 0
-                              ? Math.round(
-                                  (f.total_tokens / (aiUsage?.totals.total_tokens || 1)) * 100
-                                )
-                              : 0;
-                          return (
-                            <div key={f.key} className="space-y-1">
-                              <div className="flex items-center justify-between text-[11px]">
-                                <span className="font-medium text-ink truncate">
-                                  {f.label}{" "}
-                                  <span className="text-ink-muted font-mono">({f.requests}x)</span>
-                                </span>
-                                <span className="font-mono font-semibold text-brand shrink-0">
-                                  {formatNumberPt(f.total_tokens)} ({share}%)
-                                </span>
-                              </div>
-                              <div className="h-1.5 rounded-full bg-lavender-soft overflow-hidden">
-                                <div
-                                  className="h-full rounded-full bg-brand"
-                                  style={{ width: `${Math.max(4, share)}%` }}
-                                />
-                              </div>
-                            </div>
-                          );
-                        })}
-
-                        {modelBreakdown.length > 0 && (
-                          <div className="pt-2 border-t border-line flex flex-wrap gap-1.5">
-                            {modelBreakdown.map((m) => (
-                              <span
-                                key={m.model}
-                                className="px-2 py-0.5 rounded-[6px] bg-surface border border-line text-[10px] font-mono text-ink-muted"
-                              >
-                                {m.model}: <strong className="text-ink">{formatCompactTokens(m.total_tokens)}</strong>
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Log das últimas chamadas */}
-                {(aiUsage?.recent_logs?.length || 0) > 0 && (
-                  <details className="rounded-[10px] bg-sidebar border border-line">
-                    <summary className="px-3.5 py-2.5 text-xs font-semibold text-ink cursor-pointer select-none flex items-center justify-between">
-                      <span>Últimas requisições registradas ({aiUsage?.recent_logs.length})</span>
-                      <span className="text-[10px] text-ink-muted font-mono">Expandir</span>
-                    </summary>
-                    <div className="divide-y divide-line border-t border-line max-h-48 overflow-y-auto">
-                      {aiUsage!.recent_logs.slice(0, 12).map((log) => (
-                        <div
-                          key={log.id}
-                          className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="font-mono text-[10px] text-ink-muted">
-                              {format(parseISO(log.timestamp), "dd/MM HH:mm", { locale: ptBR })}
-                            </span>
-                            <span className="font-semibold text-ink truncate">
-                              {FEATURE_LABELS[log.feature] || log.feature}
-                            </span>
-                            <span className="px-1.5 py-0.5 rounded bg-surface border border-line text-[9px] font-mono text-ink-muted">
-                              {log.model}
-                            </span>
-                          </div>
-                          {log.cached ? (
-                            <span className="text-[10px] font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                              Cache (0 tokens)
-                            </span>
-                          ) : (
-                            <span className="font-mono text-[10px] text-brand font-semibold">
-                              {formatNumberPt(log.total_tokens)} tokens (in {log.prompt_tokens} / out {log.output_tokens})
-                            </span>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </details>
-                )}
-              </section>
+              {/* 2A. PAINEL COMPLETO DE USO, CUSTOS EM R$, PREVISÃO MENSAL E SALDO PRÉ-PAGO */}
+              <AiUsageAnalyticsPanel
+                onUsageLoaded={(u) => setAiUsage(u)}
+                onNotify={(message, variant = "success") =>
+                  setUndoToast({
+                    id: `ai-cfg-${Date.now()}`,
+                    message,
+                    variant,
+                  })
+                }
+              />
 
               {/* 2B. Aparência & Conforto Visual */}
               <section className="space-y-4 pt-2 border-t border-line">

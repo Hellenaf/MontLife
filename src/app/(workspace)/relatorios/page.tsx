@@ -1,9 +1,12 @@
 "use client";
 
-import React from "react";
+import React, { Suspense } from "react";
 import { ReportsWorkspaceView } from "@/components/modules/reports/ReportsWorkspaceView";
 
 export default function RelatoriosPage() {
-  return <ReportsWorkspaceView />;
+  return (
+    <Suspense fallback={null}>
+      <ReportsWorkspaceView />
+    </Suspense>
+  );
 }
-
